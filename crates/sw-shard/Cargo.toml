@@ -1,0 +1,23 @@
+[package]
+name = "sw-shard"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[features]
+lint-probe = []
+
+[lints]
+workspace = true
+
+[dependencies]
+sw-core.workspace = true
+sw-world.workspace = true
+sw-rules.workspace = true
+sw-weather.workspace = true
+sw-islands.workspace = true
+sw-proto.workspace = true
+sw-net.workspace = true
+sw-store.workspace = true

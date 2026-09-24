@@ -1,0 +1,17 @@
+[package]
+name = "sw-world"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[features]
+# CI-only: compiles a deliberate HashMap iteration that clippy must reject (P0-T1).
+lint-probe = []
+
+[lints]
+workspace = true
+
+[dependencies]
+sw-core.workspace = true

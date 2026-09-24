@@ -18,3 +18,15 @@ Record one line per ambiguity resolution: `- [ticket-id] decision — reason`.
 | cargo +nightly | available — 1.100.0-nightly (cargo-fuzz gate) |
 
 Env-gated test flags (from `docs/projects/00-INDEX.md`): `SW_PROCESS_TESTS=1`, `SW_TOXIPROXY=1`, `SW_NETEM=1` (root, Linux), `SW_POSTGRES_URL=…` — none exercised at setup.
+
+## P0 foundations
+
+- [template] <what was chosen> — <one-line reason>
+- [P0-T1] Hash ban = disallowed_types on HashMap/HashSet + disallowed_methods on iterators in the four world crates; lookups via LookupMap/LookupSet — for-loops slip past method bans.
+- [P0-T1] Wall-clock ban via clippy.toml in sw-core, sw-world, sw-rules, sw-islands, sw-weather; sw-shard exempt for pacing.
+- [P0-T1] Lint acceptance is scripts/lint-probe.sh with a `lint-probe` feature per world crate.
+- [P0-T1] Clippy pedantic subset = explicit list in root Cargo.toml.
+- [P0-T1] Toolchain 1.95.0 pinned in CI and rust-version; no rust-toolchain.toml.
+- [P0-T1] tests/ is the workspace crate sw-tests.
+- [P0-T1] Dependency wiring as in the table above.
+- [P0-T1] cargo deny advisories need network; offline fallback in scripts/ci.sh.
