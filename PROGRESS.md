@@ -1,0 +1,112 @@
+# shardworld progress
+Updated: 2026-09-24 19:55 EDT   Stage: 0 (setup)   Milestone: —
+
+## Tickets
+| Ticket | Status (todo/in-progress/review/merged/blocked) | Branch | Agent | Notes |
+| --- | --- | --- | --- | --- |
+| P0-T1 | todo | — | — | Workspace and CI |
+| P0-T2 | todo | — | — | Config system |
+| P0-T3 | todo | — | — | Core types |
+| P1-T1 | todo | — | — | Chunks and sections |
+| P1-T2 | todo | — | — | Entities and groups |
+| P1-T3 | todo | — | — | World hash |
+| P1-T4 | todo | — | — | Synthetic world generator |
+| P2-T1 | todo | — | — | IslandView trait and movement |
+| P2-T2 | todo | — | — | Combat, projectiles, items |
+| P2-T3 | todo | — | — | Explosions |
+| P2-T4 | todo | — | — | Block updates |
+| P2-T5 | todo | — | — | Mob AI and spawning |
+| P3-T1 | todo | — | — | Active set |
+| P3-T2 | todo | — | — | Union-find island builder |
+| P3-T3 | todo | — | — | Ownership move and IslandView |
+| P3-T4 | todo | — | — | Parallel tick and reference mode |
+| P3-T5 | todo | — | — | Tick pacing and phase metrics |
+| P4-T1 | todo | — | — | Protocol types |
+| P4-T2 | todo | — | — | Transport trait and emulated links |
+| P4-T3 | todo | — | — | Actor harness |
+| P4-T4 | todo | — | — | Real TCP links, processes and launcher |
+| P5-T1 | todo | — | — | Shard actor and world partition |
+| P5-T2 | todo | — | — | Halo |
+| P5-T3 | todo | — | — | Ghosts |
+| P5-T4 | todo | — | — | Intents and events |
+| P5-T5 | todo | — | — | Handoffs |
+| P6-T1 | todo | — | — | Coordinator and tree barrier |
+| P6-T2 | todo | — | — | Neighbor barrier |
+| P6-T3 | todo | — | — | Directory and relay |
+| P6-T4 | todo | — | — | Heartbeats and failure detection |
+| P7-T1 | todo | — | — | Gateway process |
+| P7-T2 | todo | — | — | Client packet model |
+| P7-T3 | todo | — | — | Bot behaviors |
+| P8-T1 | todo | — | — | Chunk stores |
+| P8-T2 | todo | — | — | I/O thread |
+| P8-T3 | todo | — | — | Player store |
+| P8-T4 | todo | — | — | Coordinated checkpoints and recovery |
+| P9-T1 | todo | — | — | Determinism harness |
+| P9-T2 | todo | — | — | Scripted scenario framework and E01–E35 |
+| P9-T3 | todo | — | — | Invariant checks and soak |
+| P10-T1 | todo | — | — | Single-island speed |
+| P10-T2 | todo | — | — | Two-phase ticking |
+| P10-T3 | todo | — | — | Checkerboard sub-ticking |
+| P10-T4 | todo | — | — | Degradation and shard-level balancing |
+| P11-T1 | todo | — | — | Noise field |
+| P11-T2 | todo | — | — | Weather effects |
+| P12-T1 | todo | — | — | Profiles and scenario files |
+| P12-T2 | todo | — | — | Matrix runner |
+| P12-T3 | todo | — | — | Report |
+| P13-T1 | todo | — | — | Fault campaign |
+| P13-T2 | todo | — | — | Acked handoffs |
+
+## Gates
+| Stage | ci.sh | determinism | long tests | gated tests not run |
+| --- | --- | --- | --- | --- |
+| 0 (setup) | n/a | n/a | n/a | n/a |
+| 1 (P0) | pending | n/a | n/a | cargo-deny (no workspace yet) |
+| 2+ | pending | pending | pending | SW_PROCESS_TESTS, SW_TOXIPROXY, SW_NETEM, SW_POSTGRES_URL, nightly fuzz |
+
+## Edge cases E01–E35
+| ID | Status (pass/fail/pending/gated) | Test or scenario |
+| --- | --- | --- |
+| E01 | pending | E01_seam_pacing — player paces x∈[505,519] for 2,000 ticks |
+| E02 | pending | E02_on_seam — entity at x=512.0, nudged ±0.01 |
+| E03 | pending | E03_corner_diagonal — walk (505,·,505) to (520,·,520) |
+| E04 | pending | E04_tnt_near_seam — TNT 3 blocks west of x=512 |
+| E05 | pending | E05_tnt_launch — trace 1 shifted to x=512 |
+| E06 | pending | E06_overspeed — entity vel (10,0,0) toward seam |
+| E07 | pending | E07_pearl_seam — pearl trace across seam |
+| E08 | pending | E08_thrower_moves — thrower crosses while pearl flies |
+| E09 | pending | E09_thrower_dead — thrower killed before landing |
+| E10 | pending | E10_minecart_rider — cart + rider on rail across seam |
+| E11 | pending | E11_leash — leashed cow / 40-member group across seam |
+| E12 | pending | E12_water_seam — source 2 blocks from seam |
+| E13 | pending | E13_signal_seam — wire line across seam |
+| E14 | pending | E14_double_break — both sides break same block |
+| E15 | pending | E15_attack_ghost — player hits ghost zombie |
+| E16 | pending | E16_path_beyond_halo — zombie target 60 blocks across seam |
+| E17 | pending | E17_spawn_seam — spawn on both sides of seam |
+| E18 | pending | E18_item_seam_pickup — item on seam, player other side |
+| E19 | pending | E19_checkpoint_handoff — forced transfer at checkpoint, restore |
+| E20 | pending | E20_crash_mid_tick — kill_shard mid-tick, restore |
+| E21 | pending | E21_chunk_not_loaded — slow store, teleport into unloaded area |
+| E22 | gated | E22_chain — tick p95 < 50 (requires P10 at busy) |
+| E23 | gated | E23_crowd — 300 players in one chunk (requires P10) |
+| E24 | gated | E24_late_input — actors mode, delayed bot link |
+| E25 | gated | E25_input_during_handoff — actors mode, input every tick while crossing |
+| E26 | gated | E26_slow_links — actors mode, 15 ms shard links |
+| E27 | gated | E27_loss_reorder — actors mode, 1% loss + reorder |
+| E28 | pending | E28_teleport_far — teleport S0 → S8 |
+| E29 | pending | E29_world_border — pushed toward x=0 and world edge |
+| E30 | pending | E30_corner_explosion — TNT at (512,·,512) |
+| E31 | pending | E31_weather_seam — rain continuity across x=512 |
+| E32 | pending | E32_degradation_replay — inject degradation decision |
+| E33 | pending | E33_id_uniqueness — spawn-heavy 5,000 ticks |
+| E34 | pending | E34_fast_forward — start tick 2^32−10, run 20 ticks |
+| E35 | pending | E35_vehicle_two_riders — cart with two passengers crossing |
+
+## Open issues / blocked
+- None — repo initialized with design docs only; P0 not started.
+
+## Running in parallel right now
+- (none — setup only)
+
+## Next
+- Stage 1 slot P0 (P0-T1, T2, T3) once orchestrator dispatches it
