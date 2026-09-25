@@ -37,3 +37,9 @@ Env-gated test flags (from `docs/projects/00-INDEX.md`): `SW_PROCESS_TESTS=1`, `
 - [P0-T2] R includes block_update_spread in the max.
 - [P0-T2] Crate-owned config sections via Config::ext + ext_section.
 - [P0-T2] Overrides may only change existing keys.
+- [P0-T3] Brick offset = half shard rounded down to whole regions; odd rows hold grid_w+1 shards; row-major ids.
+- [P0-T3] Neighbors computed geometrically from rects (edge or corner contact).
+- [P0-T3] ShardId is u8, max 256 shards.
+- [P0-T3] Morton: sign-bit bias, x even bits, big-endian bytes.
+- [P0-T3] RNG key = (seed, tick, kind, id); re-derived per tick, no stored RNG position.
+- [P0-T3] StreamKind discriminants are world format; golden test locks them.
