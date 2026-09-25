@@ -1,1 +1,17 @@
 //! shardworld core types and config (P0).
+
+mod config;
+mod coords;
+mod ids;
+mod layout;
+
+pub use config::{
+    BarrierKind, Config, ConfigError, ConfigSources, ContentConfig, DatasetKind, Derived,
+    HandoffKind, ImpairKind, IslandsConfig, LimitsConfig, Mode, PoolKind, RunConfig, RunKind,
+    SeamsConfig, ShardConfig, ValidatedConfig, WorldConfig,
+};
+pub use coords::{
+    BlockPos, CHUNK_SIZE, ChunkPos, ChunkRect, LocalBlockPos, RegionPos, SECTION_HEIGHT,
+};
+pub use ids::{ENTITY_COUNTER_BITS, EntityId, MAX_SHARDS, ShardId, Tick};
+pub use layout::{Layout, LayoutKind};

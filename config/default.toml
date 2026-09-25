@@ -1,0 +1,69 @@
+[world]
+tick_rate_tps = 20
+chunk_size_blocks = 16            # Minecraft format constant (validated == 16)
+section_height_blocks = 16        # Minecraft format constant (validated == 16)
+min_y = -64
+height_blocks = 384
+size_blocks = 4608                # square world
+region_size_chunks = 32
+simulation_distance_chunks = 8
+view_distance_chunks = 10
+
+[shard]
+grid_w = 3
+grid_h = 3
+size_chunks = 96
+layout = "grid"                   # grid | brick
+pool = "shared"                   # shared | per_shard
+workers = 0                       # 0 = launcher decides
+
+[limits]
+max_entity_speed = 4.0            # V_max blocks/tick
+interaction_radius = 6.0          # r
+max_explosion_radius = 8.0        # E
+block_update_spread = 1
+signal_propagation_blocks = 15
+water_step_ticks = 5
+lava_step_ticks = 30
+
+[seams]
+hysteresis_blocks = 8.0           # H
+halo_width_chunks = 2             # W
+handoff_cooldown_ticks = 100
+forwarding_ttl_ticks = 40
+checkpoint_interval_ticks = 400   # sim default (production 6000)
+max_neighbor_drift_ticks = 1
+heartbeat_interval_ms = 1000
+failure_timeout_ms = 2000
+max_group_size = 32
+
+[content]
+hostile_mob_cap = 70
+passive_mob_cap = 10
+item_lifetime_ticks = 6000
+item_merge_radius = 0.5
+random_ticks_per_section = 3
+player_input_rate_hz = 20
+melee_cooldown_ticks = 10
+
+[islands]
+weight_per_entity = 1
+weight_per_scheduled_update = 1
+weight_per_player = 10
+two_phase_threshold = 256
+checkerboard_threshold_chunks = 64
+
+[run]
+mode = "sharded"                  # sharded | reference | single
+barrier = "neighbor"              # neighbor | global
+handoff = "lockstep"              # lockstep | acked
+run = "multiprocess"              # multiprocess | inprocess
+impair = "toxiproxy"              # toxiproxy | netem | none
+gateways = 1
+seed = 1
+ticks = 0                         # 0 = until stopped
+dataset = "default"               # tiny | default | stress
+record_inputs = ""
+replay_inputs = ""
+profile = ""                      # set by loader
+scenario = ""                     # set by loader

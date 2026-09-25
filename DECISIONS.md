@@ -30,3 +30,10 @@ Env-gated test flags (from `docs/projects/00-INDEX.md`): `SW_PROCESS_TESTS=1`, `
 - [P0-T1] tests/ is the workspace crate sw-tests.
 - [P0-T1] Dependency wiring as in the table above.
 - [P0-T1] cargo deny advisories need network; offline fallback in scripts/ci.sh.
+- [P0-T2] Chunk size and section height are sw-core constants validated == 16.
+- [P0-T2] World must equal grid × shard size exactly on both axes (square world).
+- [P0-T2] checkpoint_interval default 400 (sim); 6000 goes in a production profile.
+- [P0-T2] Heartbeat, failure timeout, max group size, island weights are config values.
+- [P0-T2] R includes block_update_spread in the max.
+- [P0-T2] Crate-owned config sections via Config::ext + ext_section.
+- [P0-T2] Overrides may only change existing keys.
