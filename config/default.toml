@@ -112,3 +112,66 @@ max_health = 6.0
 width = 0.98
 height = 0.98
 max_health = 1.0
+
+[net]
+shard_link = "shard_same_machine"
+gateway_shard_link = "gateway_shard"
+coordinator_link = "gateway_shard"
+client_mix = [["lan", 0.2], ["good_home", 0.6], ["bad_home", 0.2]]
+emulator_seed = 7
+
+[net.profiles.lan]
+base_ms = 1.0
+jitter_ms = 0.5
+bandwidth_mbit = 100.0
+loss = 0.0
+reorder_prob = 0.0
+reorder_window_ms = 0.0
+
+[net.profiles.good_home]
+base_ms = 20.0
+jitter_ms = 5.0
+bandwidth_mbit = 20.0
+loss = 0.001
+reorder_prob = 0.0
+reorder_window_ms = 0.0
+
+[net.profiles.bad_home]
+base_ms = 75.0
+jitter_ms = 30.0
+bandwidth_mbit = 5.0
+loss = 0.01
+reorder_prob = 0.01
+reorder_window_ms = 20.0
+
+[net.profiles.gateway_shard]
+base_ms = 0.1
+jitter_ms = 0.05
+bandwidth_mbit = 10000.0
+loss = 0.0
+reorder_prob = 0.0
+reorder_window_ms = 0.0
+
+[net.profiles.shard_same_machine]
+base_ms = 0.02
+jitter_ms = 0.01
+bandwidth_mbit = 0.0
+loss = 0.0
+reorder_prob = 0.0
+reorder_window_ms = 0.0
+
+[net.profiles.shard_same_rack]
+base_ms = 0.2
+jitter_ms = 0.1
+bandwidth_mbit = 10000.0
+loss = 0.0
+reorder_prob = 0.0
+reorder_window_ms = 0.0
+
+[net.profiles.shard_cross_region]
+base_ms = 15.0
+jitter_ms = 5.0
+bandwidth_mbit = 1000.0
+loss = 0.0001
+reorder_prob = 0.0
+reorder_window_ms = 0.0

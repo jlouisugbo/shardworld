@@ -54,3 +54,13 @@ Env-gated test flags (from `docs/projects/00-INDEX.md`): `SW_PROCESS_TESTS=1`, `
 - [P1-T2] Spatial grid query expands cell range by ±1 to catch entities whose AABB reaches from a neighboring cell.
 - [P1-T3] World hash uses explicit `Canon` encoding (not serde); heightmap/grid/tags excluded, next_seq included.
 - [P1-T3] Golden chunk hash pinned: 0e5d86c39057b708c5cc3d822f9ecb4e.
+
+## P4 messages and network
+
+- [P4-T1a] ActorId numeric order Gateway(100+g) < Shard(1000+s) < Coordinator(10000); makes "lower dials higher" match the port plan.
+- [P4-T1a] TickDone(N) is the last Msg inside tick N's envelope on each link (not a separate frame).
+- [P4-T1a] Minimal Control-only Msg enum until P4-T1b adds the full catalog.
+- [P4-T2] Emulator jitter is uniform in [−j, +j] (mean = base); reorder adds uniform extra delay.
+- [P4-T3] One emulator timer thread per undirected topology link so large layouts do not share one queue.
+- [P4-T3] ping_pong RTT is elapsed time from Ping send to Pong delivery (timer-wheel deliver_at at inbound handoff); mean per link class within 10% of 2 × base.
+
