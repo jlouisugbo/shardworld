@@ -4,6 +4,16 @@ on:
   push:
     branches: [main, "wt/**"]
   pull_request:
+  workflow_dispatch:
+    inputs:
+      toxiproxy:
+        description: Run toxiproxy env-gated job
+        type: boolean
+        default: true
+      postgres:
+        description: Run postgres env-gated job
+        type: boolean
+        default: true
 
 env:
   RUST_TOOLCHAIN: "1.95.0"
@@ -55,3 +65,59 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: EmbarkStudios/cargo-deny-action@v2
+
+  # Optional env-gated jobs — skipped on PRs/forks; not required for merge.
+  env-gated-toxiproxy:
+    if: >-
+      (github.event_name == 'workflow_dispatch' && inputs.toxiproxy) ||
+      (github.event_name == 'push' && startsWith(github.ref, 'refs/heads/wt/'))
+    runs-on: ubuntu-latest
+    services:
+      toxiproxy:
+        image: ghcr.io/shopify/toxiproxy:2.9.0
+        ports:
+          - 8474:8474
+          - 8000-8099:8000-8099
+    env:
+      SW_TOXIPROXY: "1"
+      TOXIPROXY_HOST: localhost
+      TOXIPROXY_PORT: "8474"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: ${{ env.RUST_TOOLCHAIN }}
+      - uses: Swatinem/rust-cache@v2
+      - run: chmod +x scripts/*.sh
+      - run: ./scripts/ci-env-gated.sh
+
+  env-gated-postgres:
+    if: >-
+      (github.event_name == 'workflow_dispatch' && inputs.postgres) ||
+      (github.event_name == 'push' && startsWith(github.ref, 'refs/heads/wt/'))
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: sw
+          POSTGRES_PASSWORD: sw
+          POSTGRES_DB: shardworld
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U sw -d shardworld"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+    env:
+      SW_POSTGRES_URL: postgres://sw:sw@localhost:5432/shardworld
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: ${{ env.RUST_TOOLCHAIN }}
+      - uses: Swatinem/rust-cache@v2
+      - run: sudo apt-get update && sudo apt-get install -y postgresql-client
+      - run: chmod +x scripts/*.sh
+      - run: ./scripts/ci-env-gated.sh
