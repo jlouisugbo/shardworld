@@ -1,5 +1,5 @@
 # shardworld progress
-Updated: 2026-09-25 06:20 EDT   Stage: 2 in progress   Milestone: —
+Updated: 2026-09-25 06:26 EDT   Stage: 2 complete   Milestone: —
 
 ## Tickets
 | Ticket | Status (todo/in-progress/review/merged/blocked) | Branch | Agent | Notes |
@@ -48,7 +48,7 @@ Updated: 2026-09-25 06:20 EDT   Stage: 2 in progress   Milestone: —
 | P10-T2 | todo | — | — | Two-phase ticking |
 | P10-T3 | todo | — | — | Checkerboard sub-ticking |
 | P10-T4 | todo | — | — | Degradation and shard-level balancing |
-| P11-T1 | review | wt/P11-T1 | — | reviewed PASS; unmerged (P4 now merged; merge P11 next) |
+| P11-T1 | merged | main | — | merge c9b9e32e3d92f04c1bd0396fe782ebeb4bf3ac9d |
 | P11-T2 | todo | — | — | Weather effects |
 | P12-T1 | todo | — | — | Profiles and scenario files |
 | P12-T2 | todo | — | — | Matrix runner |
@@ -65,7 +65,7 @@ Updated: 2026-09-25 06:20 EDT   Stage: 2 in progress   Milestone: —
 | SIDE-ci-tools | PASS (`==> CI OK`) | n/a | n/a | toxiproxy/netem still gated on this macOS host; optional GHA jobs `env-gated-toxiproxy` / `env-gated-postgres` (skipped on PRs and main pushes) |
 | P1-T1 (T1–T3) | PASS (`==> CI OK`) | n/a | n/a | toxiproxy/tc/ip still gated on macOS; merge 7b8b91778cd812a8bd5ba85de878530680732deb |
 | P4-T1a (T1a, T2, T3) | PASS (`==> CI OK`) | n/a | n/a | merge 4d9107b3a964d8cf9a0cd437df067c8c48f8638f; P4-T1b and P4-T4 not merged |
-| 2+ | pending (P4-T1a/T2/T3 merged; P11-T1 reviewed PASS, not merged) | pending | pending | SW_PROCESS_TESTS, SW_TOXIPROXY, SW_NETEM, SW_POSTGRES_URL, nightly fuzz |
+| 2 (P1 T1–T3, P4-T1a/T2/T3, P11-T1) | PASS (`==> CI OK`) | n/a (starts stage 4) | not required yet | toxiproxy/tc/ip still gated on macOS; merge c9b9e32e3d92f04c1bd0396fe782ebeb4bf3ac9d |
 
 ## Edge cases E01–E35
 | ID | Status (pass/fail/pending/gated) | Test or scenario |
@@ -100,17 +100,17 @@ Updated: 2026-09-25 06:20 EDT   Stage: 2 in progress   Milestone: —
 | E28 | pending | E28_teleport_far — teleport S0 → S8 |
 | E29 | pending | E29_world_border — pushed toward x=0 and world edge |
 | E30 | pending | E30_corner_explosion — TNT at (512,·,512) |
-| E31 | pending | E31_weather_seam — rain continuity across x=512 |
+| E31 | pass | E31_weather_seam — rain_continuous_across_seam (P11-T1) |
 | E32 | pending | E32_degradation_replay — inject degradation decision |
 | E33 | pending | E33_id_uniqueness — spawn-heavy 5,000 ticks |
 | E34 | pending | E34_fast_forward — start tick 2^32−10, run 20 ticks |
 | E35 | pending | E35_vehicle_two_riders — cart with two passengers crossing |
 
 ## Open issues / blocked
-- None — P4-T1a/T2/T3 merged and gated; stage 2 still open until P11-T1 merges. P4-T1b and P4-T4 not started. toxiproxy/netem remain gated on this macOS host except the documented optional GitHub Actions jobs.
+- None — P11-T1 merged; stage 2 complete; ci.sh PASS. Determinism n/a until stage 4. toxiproxy/tc/ip still gated on macOS. P1-T4, P4-T1b, P4-T4, and P11-T2 are not done.
 
 ## Running in parallel right now
-- P11-T1 (wt/P11-T1) — reviewed PASS, unmerged
+- None
 
 ## Next
-- Merge P11-T1. Do not start P1-T4 until P8-T1 and P11-T1 are merged. Do not start P4-T1b/T4 until scheduled.
+- Stage 3 slots: P2, P4-T1b, P8-T1 (do not start them). Do not start P1-T4 until P8-T1 is merged. Do not start P4-T4 or P11-T2 until scheduled.
