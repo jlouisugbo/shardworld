@@ -15,3 +15,11 @@ workspace = true
 
 [dependencies]
 sw-core.workspace = true
+serde.workspace = true
+thiserror.workspace = true
+xxhash-rust.workspace = true
+serde_json.workspace = true
+
+[dev-dependencies]
+proptest.workspace = true
+sw-core.workspace = true
