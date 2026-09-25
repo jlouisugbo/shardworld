@@ -11,3 +11,5 @@ workspace = true
 
 [dependencies]
 sw-core.workspace = true
+serde.workspace = true
+toml.workspace = true

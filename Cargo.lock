@@ -622,7 +622,9 @@ dependencies = [
 name = "sw-weather"
 version = "0.1.0"
 dependencies = [
+ "serde",
  "sw-core",
+ "toml",
 ]
 
 [[package]]
