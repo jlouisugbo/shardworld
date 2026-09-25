@@ -1,5 +1,5 @@
 # shardworld progress
-Updated: 2026-09-24 20:15 EDT   Stage: 2 in progress   Milestone: —
+Updated: 2026-09-24 20:32 EDT   Stage: 2 in progress   Milestone: —
 
 ## Tickets
 | Ticket | Status (todo/in-progress/review/merged/blocked) | Branch | Agent | Notes |
@@ -7,10 +7,10 @@ Updated: 2026-09-24 20:15 EDT   Stage: 2 in progress   Milestone: —
 | P0-T1 | merged | main | — | merge 5b4370609fada015eb335cfe4343fc574242b846 |
 | P0-T2 | merged | main | — | merge 5b4370609fada015eb335cfe4343fc574242b846 |
 | P0-T3 | merged | main | — | merge 5b4370609fada015eb335cfe4343fc574242b846 |
-| P1-T1 | todo | — | — | Chunks and sections |
-| P1-T2 | todo | — | — | Entities and groups |
-| P1-T3 | todo | — | — | World hash |
-| P1-T4 | todo | — | — | Synthetic world generator |
+| P1-T1 | merged | main | — | merge 7b8b91778cd812a8bd5ba85de878530680732deb |
+| P1-T2 | merged | main | — | merge 7b8b91778cd812a8bd5ba85de878530680732deb |
+| P1-T3 | merged | main | — | merge 7b8b91778cd812a8bd5ba85de878530680732deb |
+| P1-T4 | todo | — | — | Synthetic world generator; waits for P8-T1 and P11-T1 |
 | P2-T1 | todo | — | — | IslandView trait and movement |
 | P2-T2 | todo | — | — | Combat, projectiles, items |
 | P2-T3 | todo | — | — | Explosions |
@@ -21,7 +21,7 @@ Updated: 2026-09-24 20:15 EDT   Stage: 2 in progress   Milestone: —
 | P3-T3 | todo | — | — | Ownership move and IslandView |
 | P3-T4 | todo | — | — | Parallel tick and reference mode |
 | P3-T5 | todo | — | — | Tick pacing and phase metrics |
-| P4-T1 | todo | — | — | Protocol types |
+| P4-T1 | in-progress | wt/P4-T1a | — | slot P4-T1a still implementing; not merged |
 | P4-T2 | todo | — | — | Transport trait and emulated links |
 | P4-T3 | todo | — | — | Actor harness |
 | P4-T4 | todo | — | — | Real TCP links, processes and launcher |
@@ -48,7 +48,7 @@ Updated: 2026-09-24 20:15 EDT   Stage: 2 in progress   Milestone: —
 | P10-T2 | todo | — | — | Two-phase ticking |
 | P10-T3 | todo | — | — | Checkerboard sub-ticking |
 | P10-T4 | todo | — | — | Degradation and shard-level balancing |
-| P11-T1 | todo | — | — | Noise field |
+| P11-T1 | review | wt/P11-T1 | — | reviewed PASS; hold merge until after this P1 merge and the later P4 merge |
 | P11-T2 | todo | — | — | Weather effects |
 | P12-T1 | todo | — | — | Profiles and scenario files |
 | P12-T2 | todo | — | — | Matrix runner |
@@ -63,7 +63,8 @@ Updated: 2026-09-24 20:15 EDT   Stage: 2 in progress   Milestone: —
 | 0 (setup) | n/a | n/a | n/a | n/a |
 | 1 (P0) | PASS | n/a (starts stage 4) | not required yet | toxiproxy, tc, ip missing on macOS |
 | SIDE-ci-tools | PASS (`==> CI OK`) | n/a | n/a | toxiproxy/netem still gated on this macOS host; optional GHA jobs `env-gated-toxiproxy` / `env-gated-postgres` (skipped on PRs and main pushes) |
-| 2+ | pending (P1/P4/P11 still running) | pending | pending | SW_PROCESS_TESTS, SW_TOXIPROXY, SW_NETEM, SW_POSTGRES_URL, nightly fuzz |
+| P1-T1 (T1–T3) | PASS (`==> CI OK`) | n/a | n/a | toxiproxy/tc/ip still gated on macOS; merge 7b8b91778cd812a8bd5ba85de878530680732deb |
+| 2+ | pending (P4-T1a in progress; P11-T1 reviewed PASS, not merged) | pending | pending | SW_PROCESS_TESTS, SW_TOXIPROXY, SW_NETEM, SW_POSTGRES_URL, nightly fuzz |
 
 ## Edge cases E01–E35
 | ID | Status (pass/fail/pending/gated) | Test or scenario |
@@ -105,12 +106,11 @@ Updated: 2026-09-24 20:15 EDT   Stage: 2 in progress   Milestone: —
 | E35 | pending | E35_vehicle_two_riders — cart with two passengers crossing |
 
 ## Open issues / blocked
-- None — SIDE-ci-tools merged and gated; stage 2 still in progress. toxiproxy/netem remain gated on this macOS host except the documented optional GitHub Actions jobs.
+- None — P1-T1/T2/T3 merged and gated; stage 2 still open (P4-T1a in progress, P11-T1 reviewed PASS but not merged). toxiproxy/netem remain gated on this macOS host except the documented optional GitHub Actions jobs.
 
 ## Running in parallel right now
-- P1-T1 (wt/P1-T1)
-- P4-T1a (wt/P4-T1a)
-- P11-T1 (wt/P11-T1)
+- P4-T1a (wt/P4-T1a) — implementing
+- P11-T1 (wt/P11-T1) — reviewed PASS, unmerged until after P4
 
 ## Next
-- Finish and review stage 2 slots P1-T1, P4-T1a, P11-T1 (not merged yet)
+- Finish P4-T1a, then merge P4, then merge P11-T1. Do not start P1-T4 until P8-T1 and P11-T1 are merged.
