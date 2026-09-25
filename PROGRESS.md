@@ -107,10 +107,11 @@ Updated: 2026-09-25 06:26 EDT   Stage: 2 complete   Milestone: —
 | E35 | pending | E35_vehicle_two_riders — cart with two passengers crossing |
 
 ## Open issues / blocked
-- None — P11-T1 merged; stage 2 complete; ci.sh PASS. Determinism n/a until stage 4. toxiproxy/tc/ip still gated on macOS. P1-T4, P4-T1b, P4-T4, and P11-T2 are not done.
+- P8-T1 / P1-T4 chunk size band — blocked, needs human. At stone_variant_threshold 0.55 and zstd_level 3 the tiny-world probe measures 1.15 KB. The spec probe requires 2–40 KB. Lowering the threshold to 0.36 or zstd_level to -3 meets 2 KB and was rejected. Branch wt/P8-T1 HEAD d9c9c298 still has threshold 0.36; the worktree has an uncommitted restoration to 0.55. Awaiting a human choice before another fix round.
+- P11-T1 merged; stage 2 complete; ci.sh PASS. Determinism n/a until stage 4. toxiproxy/tc/ip still gated on macOS. P1-T4, P4-T1b, P4-T4, and P11-T2 are not done.
 
 ## Running in parallel right now
 - None
 
 ## Next
-- Stage 3 slots: P2, P4-T1b, P8-T1 (do not start them). Do not start P1-T4 until P8-T1 is merged. Do not start P4-T4 or P11-T2 until scheduled.
+- Stage 3 continues on P2 and P4-T1b. P8 merge waits on the P1-T4 size-band decision. Do not start P1-T4 until P8-T1 is merged. Do not start P4-T4 or P11-T2 until scheduled.
