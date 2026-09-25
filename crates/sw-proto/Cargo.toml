@@ -11,4 +11,9 @@ workspace = true
 
 [dependencies]
 sw-core.workspace = true
-sw-world.workspace = true
+serde.workspace = true
+thiserror.workspace = true
+bincode.workspace = true
+
+[dev-dependencies]
+proptest.workspace = true

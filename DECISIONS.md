@@ -54,3 +54,9 @@ Env-gated test flags (from `docs/projects/00-INDEX.md`): `SW_PROCESS_TESTS=1`, `
 - [P1-T2] Spatial grid query expands cell range by ±1 to catch entities whose AABB reaches from a neighboring cell.
 - [P1-T3] World hash uses explicit `Canon` encoding (not serde); heightmap/grid/tags excluded, next_seq included.
 - [P1-T3] Golden chunk hash pinned: 0e5d86c39057b708c5cc3d822f9ecb4e.
+
+## P4 messages and network
+
+- [P4-T1a] ActorId numeric order Gateway(100+g) < Shard(1000+s) < Coordinator(10000); makes "lower dials higher" match the port plan.
+- [P4-T1a] TickDone(N) is the last Msg inside tick N's envelope on each link (not a separate frame).
+- [P4-T1a] Minimal Control-only Msg enum until P4-T1b adds the full catalog.
