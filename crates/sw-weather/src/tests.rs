@@ -25,30 +25,53 @@ fn storm_config() -> WeatherConfig {
 fn shared_points_identical_tiny_and_default() {
     let cfg = test_config();
     let model = WeatherModel::new(1, cfg);
-    for layout in [tiny_layout(), default_layout()] {
+    let spacing = model.config().lattice_spacing_blocks;
+    let mut tiny_compared = 0_usize;
+    let mut default_compared = 0_usize;
+
+    for (layout, compared) in [
+        (tiny_layout(), &mut tiny_compared),
+        (default_layout(), &mut default_compared),
+    ] {
         let s0 = layout.rect(ShardId(0));
         let s1 = layout.rect(ShardId(1));
+        let (i_range, j_range) = shared_lattice_indices(s0, s1, spacing);
         for t in [Tick(0), Tick(20), Tick(100), Tick(999), Tick(2000)] {
             let l0 = WeatherLattice::for_area(&model, s0, t);
             let l1 = WeatherLattice::for_area(&model, s1, t);
-            let overlap = overlap_rect(s0, s1);
-            for i in lattice_i_range(&overlap, model.config().lattice_spacing_blocks) {
-                for j in lattice_j_range(&overlap, model.config().lattice_spacing_blocks) {
-                    if l0.covers_lattice_point(i, j) && l1.covers_lattice_point(i, j) {
-                        assert_eq!(
-                            l0.lattice_point(i, j),
-                            l1.lattice_point(i, j),
-                            "layout={:?} tick={} i={} j={}",
-                            layout.kind(),
-                            t.0,
-                            i,
-                            j
-                        );
-                    }
+            for i in i_range.clone() {
+                for j in j_range.clone() {
+                    assert!(
+                        l0.covers_lattice_point(i, j) && l1.covers_lattice_point(i, j),
+                        "layout={:?} tick={} i={} j={}: expected shared lattice point",
+                        layout.kind(),
+                        t.0,
+                        i,
+                        j
+                    );
+                    assert_eq!(
+                        l0.lattice_point(i, j),
+                        l1.lattice_point(i, j),
+                        "layout={:?} tick={} i={} j={}",
+                        layout.kind(),
+                        t.0,
+                        i,
+                        j
+                    );
+                    *compared += 1;
                 }
             }
         }
     }
+
+    assert!(
+        tiny_compared > 0,
+        "tiny layout compared no shared lattice points"
+    );
+    assert!(
+        default_compared > 0,
+        "default layout compared no shared lattice points"
+    );
 }
 
 #[test]
@@ -109,22 +132,37 @@ fn default_toml_weather_section_loads() {
     assert_eq!(cfg.lattice_refresh_ticks, 20);
 }
 
-fn overlap_rect(a: ChunkRect, b: ChunkRect) -> ChunkRect {
-    a.intersect(b)
-}
-
-fn lattice_i_range(rect: &ChunkRect, spacing: i32) -> std::ops::RangeInclusive<i32> {
+/// Global lattice index ranges for one shard rect, including the one-point margin
+/// that `WeatherLattice::for_area` adds on every side.
+fn lattice_index_bounds(rect: ChunkRect, spacing: i32) -> (i32, i32, i32, i32) {
+    const MARGIN: i32 = 1;
     let bx0 = rect.x0 * sw_core::CHUNK_SIZE;
     let bx1 = rect.x1 * sw_core::CHUNK_SIZE - 1;
-    let i_min = bx0.div_euclid(spacing);
-    let i_max = bx1.div_euclid(spacing);
-    i_min..=i_max
-}
-
-fn lattice_j_range(rect: &ChunkRect, spacing: i32) -> std::ops::RangeInclusive<i32> {
     let bz0 = rect.z0 * sw_core::CHUNK_SIZE;
     let bz1 = rect.z1 * sw_core::CHUNK_SIZE - 1;
-    let j_min = bz0.div_euclid(spacing);
-    let j_max = bz1.div_euclid(spacing);
-    j_min..=j_max
+    let i_min = bx0.div_euclid(spacing) - MARGIN;
+    let i_max = bx1.div_euclid(spacing) + MARGIN;
+    let j_min = bz0.div_euclid(spacing) - MARGIN;
+    let j_max = bz1.div_euclid(spacing) + MARGIN;
+    (i_min, i_max, j_min, j_max)
+}
+
+/// Lattice points both shards cache at a seam: overlap of their margined coverage,
+/// not `ChunkRect::intersect` (adjacent rects have exclusive ends and intersect empty).
+fn shared_lattice_indices(
+    a: ChunkRect,
+    b: ChunkRect,
+    spacing: i32,
+) -> (std::ops::RangeInclusive<i32>, std::ops::RangeInclusive<i32>) {
+    let (a_i0, a_i1, a_j0, a_j1) = lattice_index_bounds(a, spacing);
+    let (b_i0, b_i1, b_j0, b_j1) = lattice_index_bounds(b, spacing);
+    let i0 = a_i0.max(b_i0);
+    let i1 = a_i1.min(b_i1);
+    let j0 = a_j0.max(b_j0);
+    let j1 = a_j1.min(b_j1);
+    assert!(
+        i0 <= i1 && j0 <= j1,
+        "no shared lattice indices between rects"
+    );
+    (i0..=i1, j0..=j1)
 }
