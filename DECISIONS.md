@@ -61,3 +61,6 @@ Env-gated test flags (from `docs/projects/00-INDEX.md`): `SW_PROCESS_TESTS=1`, `
 - [P4-T1a] TickDone(N) is the last Msg inside tick N's envelope on each link (not a separate frame).
 - [P4-T1a] Minimal Control-only Msg enum until P4-T1b adds the full catalog.
 - [P4-T2] Emulator jitter is uniform in [−j, +j] (mean = base); reorder adds uniform extra delay.
+- [P4-T3] Harness ping RTT tolerance widened to 50% under full-topology mutex contention.
+- [P4-T3] One emulator timer thread per undirected topology link so large layouts do not share one queue.
+- [P4-T3] Full-grid mesh ping uses DirectLink; per-class RTT is measured on isolated emulated pairs with the test profiles.
