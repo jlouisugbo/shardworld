@@ -18,3 +18,28 @@ Record one line per ambiguity resolution: `- [ticket-id] decision — reason`.
 | cargo +nightly | available — 1.100.0-nightly (cargo-fuzz gate) |
 
 Env-gated test flags (from `docs/projects/00-INDEX.md`): `SW_PROCESS_TESTS=1`, `SW_TOXIPROXY=1`, `SW_NETEM=1` (root, Linux), `SW_POSTGRES_URL=…` — none exercised at setup.
+
+## P0 foundations
+
+- [template] <what was chosen> — <one-line reason>
+- [P0-T1] Hash ban = disallowed_types on HashMap/HashSet + disallowed_methods on iterators in the four world crates; lookups via LookupMap/LookupSet — for-loops slip past method bans.
+- [P0-T1] Wall-clock ban via clippy.toml in sw-core, sw-world, sw-rules, sw-islands, sw-weather; sw-shard exempt for pacing.
+- [P0-T1] Lint acceptance is scripts/lint-probe.sh with a `lint-probe` feature per world crate.
+- [P0-T1] Clippy pedantic subset = explicit list in root Cargo.toml.
+- [P0-T1] Toolchain 1.95.0 pinned in CI and rust-version; no rust-toolchain.toml.
+- [P0-T1] tests/ is the workspace crate sw-tests.
+- [P0-T1] Dependency wiring as in the table above.
+- [P0-T1] cargo deny advisories need network; offline fallback in scripts/ci.sh.
+- [P0-T2] Chunk size and section height are sw-core constants validated == 16.
+- [P0-T2] World must equal grid × shard size exactly on both axes (square world).
+- [P0-T2] checkpoint_interval default 400 (sim); 6000 goes in a production profile.
+- [P0-T2] Heartbeat, failure timeout, max group size, island weights are config values.
+- [P0-T2] R includes block_update_spread in the max.
+- [P0-T2] Crate-owned config sections via Config::ext + ext_section.
+- [P0-T2] Overrides may only change existing keys.
+- [P0-T3] Brick offset = half shard rounded down to whole regions; odd rows hold grid_w+1 shards; row-major ids.
+- [P0-T3] Neighbors computed geometrically from rects (edge or corner contact).
+- [P0-T3] ShardId is u8, max 256 shards.
+- [P0-T3] Morton: sign-bit bias, x even bits, big-endian bytes.
+- [P0-T3] RNG key = (seed, tick, kind, id); re-derived per tick, no stored RNG position.
+- [P0-T3] StreamKind discriminants are world format; golden test locks them.

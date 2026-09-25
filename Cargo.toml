@@ -1,0 +1,85 @@
+[workspace]
+resolver = "3"
+members = [
+    "crates/sw-core",
+    "crates/sw-world",
+    "crates/sw-rules",
+    "crates/sw-weather",
+    "crates/sw-islands",
+    "crates/sw-proto",
+    "crates/sw-net",
+    "crates/sw-store",
+    "crates/sw-shard",
+    "crates/sw-gateway",
+    "crates/sw-coord",
+    "crates/sw-sim",
+    "bin/sw",
+    "tests",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.95"
+license = "MIT OR Apache-2.0"
+publish = false
+
+[workspace.dependencies]
+sw-core = { path = "crates/sw-core" }
+sw-world = { path = "crates/sw-world" }
+sw-rules = { path = "crates/sw-rules" }
+sw-weather = { path = "crates/sw-weather" }
+sw-islands = { path = "crates/sw-islands" }
+sw-proto = { path = "crates/sw-proto" }
+sw-net = { path = "crates/sw-net" }
+sw-store = { path = "crates/sw-store" }
+sw-shard = { path = "crates/sw-shard" }
+sw-gateway = { path = "crates/sw-gateway" }
+sw-coord = { path = "crates/sw-coord" }
+sw-sim = { path = "crates/sw-sim" }
+serde = { version = "1", features = ["derive"] }
+toml = "0.9"
+thiserror = "2"
+rand_core = "0.9"
+rand_chacha = "0.9"
+clap = { version = "4", features = ["derive"] }
+proptest = "1"
+tempfile = "3"
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+unused_must_use = "deny"
+unexpected_cfgs = "warn"
+
+[workspace.lints.clippy]
+disallowed_methods = "deny"
+disallowed_types = "deny"
+cloned_instead_of_copied = "warn"
+explicit_iter_loop = "warn"
+explicit_into_iter_loop = "warn"
+flat_map_option = "warn"
+implicit_clone = "warn"
+inefficient_to_string = "warn"
+manual_let_else = "warn"
+needless_pass_by_value = "warn"
+redundant_closure_for_method_calls = "warn"
+semicolon_if_nothing_returned = "warn"
+uninlined_format_args = "warn"
+unnested_or_patterns = "warn"
+wildcard_imports = "warn"
+match_wildcard_for_single_variants = "warn"
+range_plus_one = "warn"
+unreadable_literal = "warn"
+dbg_macro = "warn"
+float_cmp_const = "warn"
+lossy_float_literal = "warn"
+mem_forget = "warn"
+rc_mutex = "warn"
+
+[profile.release]
+lto = "thin"
+codegen-units = 16
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+opt-level = 1

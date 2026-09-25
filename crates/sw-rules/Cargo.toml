@@ -1,0 +1,17 @@
+[package]
+name = "sw-rules"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[features]
+lint-probe = []
+
+[lints]
+workspace = true
+
+[dependencies]
+sw-core.workspace = true
+sw-world.workspace = true
