@@ -1,12 +1,12 @@
 # shardworld progress
-Updated: 2026-09-24 19:55 EDT   Stage: 0 (setup)   Milestone: —
+Updated: 2026-09-24 20:09 EDT   Stage: 1 complete, next is stage 2   Milestone: —
 
 ## Tickets
 | Ticket | Status (todo/in-progress/review/merged/blocked) | Branch | Agent | Notes |
 | --- | --- | --- | --- | --- |
-| P0-T1 | todo | — | — | Workspace and CI |
-| P0-T2 | todo | — | — | Config system |
-| P0-T3 | todo | — | — | Core types |
+| P0-T1 | merged | main | — | merge 5b4370609fada015eb335cfe4343fc574242b846 |
+| P0-T2 | merged | main | — | merge 5b4370609fada015eb335cfe4343fc574242b846 |
+| P0-T3 | merged | main | — | merge 5b4370609fada015eb335cfe4343fc574242b846 |
 | P1-T1 | todo | — | — | Chunks and sections |
 | P1-T2 | todo | — | — | Entities and groups |
 | P1-T3 | todo | — | — | World hash |
@@ -60,7 +60,7 @@ Updated: 2026-09-24 19:55 EDT   Stage: 0 (setup)   Milestone: —
 | Stage | ci.sh | determinism | long tests | gated tests not run |
 | --- | --- | --- | --- | --- |
 | 0 (setup) | n/a | n/a | n/a | n/a |
-| 1 (P0) | pending | n/a | n/a | cargo-deny (no workspace yet) |
+| 1 (P0) | PASS | n/a (starts stage 4) | not required yet | toxiproxy, tc, ip missing on macOS |
 | 2+ | pending | pending | pending | SW_PROCESS_TESTS, SW_TOXIPROXY, SW_NETEM, SW_POSTGRES_URL, nightly fuzz |
 
 ## Edge cases E01–E35
@@ -103,10 +103,10 @@ Updated: 2026-09-24 19:55 EDT   Stage: 0 (setup)   Milestone: —
 | E35 | pending | E35_vehicle_two_riders — cart with two passengers crossing |
 
 ## Open issues / blocked
-- None — repo initialized with design docs only; P0 not started.
+- None — P0 merged and gated; stage 2 not started.
 
 ## Running in parallel right now
-- (none — setup only)
+- none
 
 ## Next
-- Stage 1 slot P0 (P0-T1, T2, T3) once orchestrator dispatches it
+- Stage 2 slots P1-T1, P4-T1a, P11-T1, and side task SIDE-ci-tools
