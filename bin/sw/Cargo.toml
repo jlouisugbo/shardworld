@@ -15,6 +15,8 @@ workspace = true
 
 [dependencies]
 sw-core.workspace = true
+sw-world.workspace = true
+serde_json.workspace = true
 sw-sim.workspace = true
 sw-shard.workspace = true
 sw-gateway.workspace = true
