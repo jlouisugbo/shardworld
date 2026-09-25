@@ -64,3 +64,8 @@ Env-gated test flags (from `docs/projects/00-INDEX.md`): `SW_PROCESS_TESTS=1`, `
 - [P4-T3] One emulator timer thread per undirected topology link so large layouts do not share one queue.
 - [P4-T3] ping_pong RTT is elapsed time from Ping send to Pong delivery (timer-wheel deliver_at at inbound handoff); mean per link class within 10% of 2 × base.
 
+## P11 weather
+
+- [P11-T1] OpenSimplex2 hand-ported from the CC0 reference (`OpenSimplex2.java` / `rust/fast.rs`) with f64 API and i64 wrapping arithmetic.
+- [P11-T1] Wind is a closed-form sum of sinusoids so W(t) is O(1) for any tick; libm cross-platform equality not required in v1.
+- [P11-T1] Lattice points are global (multiples of `lattice_spacing_blocks`), so shards agree bit for bit.
