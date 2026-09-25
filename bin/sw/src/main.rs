@@ -1,8 +1,10 @@
+use std::fs;
 use std::path::PathBuf;
 use std::process::ExitCode;
 
 use clap::{ArgAction, Parser, Subcommand};
 use sw_core::{ConfigSources, ValidatedConfig};
+use sw_world::{HashDump, diff};
 
 #[derive(Parser, Debug)]
 #[command(name = "sw")]
@@ -68,11 +70,23 @@ struct Cli {
 #[derive(Subcommand, Debug)]
 enum Commands {
     Config,
+    Inspect(InspectCli),
+}
+
+#[derive(clap::Args, Debug)]
+struct InspectCli {
+    #[command(subcommand)]
+    command: InspectCommands,
+}
+
+#[derive(Subcommand, Debug)]
+enum InspectCommands {
+    Diff { a: PathBuf, b: PathBuf },
 }
 
 fn main() -> ExitCode {
     match run() {
-        Ok(()) => ExitCode::SUCCESS,
+        Ok(code) => code,
         Err(err) => {
             eprintln!("error: {err}");
             ExitCode::FAILURE
@@ -80,16 +94,54 @@ fn main() -> ExitCode {
     }
 }
 
-fn run() -> Result<(), String> {
+fn run() -> Result<ExitCode, String> {
     let cli = Cli::parse();
-    let validated = load_config(&cli)?;
-    eprint!("{}", validated.to_effective_toml());
-    if let Some(run_dir) = &cli.run_dir {
-        validated
-            .write_effective(run_dir)
-            .map_err(|e| e.to_string())?;
+    match &cli.command {
+        Some(Commands::Config) | None => {
+            let validated = load_config(&cli)?;
+            eprint!("{}", validated.to_effective_toml());
+            if let Some(run_dir) = &cli.run_dir {
+                validated
+                    .write_effective(run_dir)
+                    .map_err(|e| e.to_string())?;
+            }
+            Ok(ExitCode::SUCCESS)
+        }
+        Some(Commands::Inspect(cli)) => match &cli.command {
+            InspectCommands::Diff { a, b } => run_inspect_diff(a, b),
+        },
     }
-    Ok(())
+}
+
+fn run_inspect_diff(a: &PathBuf, b: &PathBuf) -> Result<ExitCode, String> {
+    let dump_a: HashDump = read_hash_dump(a)?;
+    let dump_b: HashDump = read_hash_dump(b)?;
+    match diff(&dump_a, &dump_b) {
+        None => {
+            println!("identical");
+            Ok(ExitCode::SUCCESS)
+        }
+        Some(div) => {
+            let chunk = div
+                .chunk
+                .map(|c| format!("({}, {})", c.x, c.z))
+                .unwrap_or_else(|| "none".to_string());
+            let entity = div
+                .entity
+                .map(|e| e.to_string())
+                .unwrap_or_else(|| "none".to_string());
+            println!(
+                "first divergence at tick {}: chunk {} entity {}: {}",
+                div.tick, chunk, entity, div.detail
+            );
+            Ok(ExitCode::from(1))
+        }
+    }
+}
+
+fn read_hash_dump(path: &PathBuf) -> Result<HashDump, String> {
+    let src = fs::read_to_string(path).map_err(|e| format!("read {}: {e}", path.display()))?;
+    serde_json::from_str(&src).map_err(|e| format!("parse {}: {e}", path.display()))
 }
 
 fn load_config(cli: &Cli) -> Result<ValidatedConfig, String> {

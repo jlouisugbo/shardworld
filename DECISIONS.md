@@ -43,3 +43,14 @@ Env-gated test flags (from `docs/projects/00-INDEX.md`): `SW_PROCESS_TESTS=1`, `
 - [P0-T3] Morton: sign-bit bias, x even bits, big-endian bytes.
 - [P0-T3] RNG key = (seed, tick, kind, id); re-derived per tick, no stored RNG position.
 - [P0-T3] StreamKind discriminants are world format; golden test locks them.
+
+## P1 world model
+
+- [P1-T1] Block registry (74 states, ids in P01 spec) is content data in code, not config.
+- [P1-T1] Palettes never shrink or reorder during play; growth stops at 7 bits for 74 distinct states (2^7=128 slots).
+- [P1-T2] Entity kind dimensions/health live in `[entity_kinds]` config owned by sw-world.
+- [P1-T2] "RNG stream position" needs no field: entity RNG is re-derived per tick from (seed, tick, Entity, id).
+- [P1-T2] Leashed entities join their holder's group; group root = holder's bottom vehicle; cycles return smallest id.
+- [P1-T2] Spatial grid query expands cell range by ±1 to catch entities whose AABB reaches from a neighboring cell.
+- [P1-T3] World hash uses explicit `Canon` encoding (not serde); heightmap/grid/tags excluded, next_seq included.
+- [P1-T3] Golden chunk hash pinned: 0e5d86c39057b708c5cc3d822f9ecb4e.
