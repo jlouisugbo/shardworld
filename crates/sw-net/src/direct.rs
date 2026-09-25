@@ -1,4 +1,5 @@
 use std::sync::{Arc, Mutex};
+use std::time::Instant;
 
 use crossbeam_channel::Sender;
 use sw_proto::ActorId;
@@ -47,7 +48,7 @@ impl Link for DirectLink {
             .send(Inbound {
                 from: self.me,
                 frame,
-                emulated_one_way_ms: 0.0,
+                delivered_at: Instant::now(),
             })
             .map_err(|_| NetError::Closed)?;
         Ok(())

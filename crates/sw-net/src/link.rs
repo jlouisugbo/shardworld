@@ -1,4 +1,5 @@
 use std::sync::{Arc, Mutex};
+use std::time::Instant;
 
 use sw_proto::{ActorId, FrameKind, encode_frame};
 
@@ -14,7 +15,7 @@ pub struct Frame {
 pub struct Inbound {
     pub from: ActorId,
     pub frame: Frame,
-    pub emulated_one_way_ms: f64,
+    pub delivered_at: Instant,
 }
 
 #[derive(Default, Clone, Debug)]

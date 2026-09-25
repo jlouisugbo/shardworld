@@ -27,6 +27,12 @@ use crate::endpoint::Endpoint;
 use crate::error::NetError;
 use crate::harness::{Actor, Harness};
 use crate::link::{Frame, Link};
+static EMULATOR_TESTS: Mutex<()> = Mutex::new(());
+
+fn emulator_test_lock() -> std::sync::MutexGuard<'static, ()> {
+    EMULATOR_TESTS.lock().expect("emulator test lock")
+}
+
 use crate::topology::{
     Topology, gateway_coordinator_link_count, shard_coordinator_link_count,
     shard_gateway_link_count, shard_neighbor_link_count, topology,
@@ -72,6 +78,7 @@ fn percentile(sorted: &[f64], p: f64) -> f64 {
 
 #[test]
 fn latency_matches_profile() {
+    let _timing = emulator_test_lock();
     let mut emulator = Emulator::start(1);
     let (a_tx, _) = crossbeam_channel::unbounded();
     let (b_tx, b_rx) = crossbeam_channel::unbounded();
@@ -114,6 +121,7 @@ fn latency_matches_profile() {
 
 #[test]
 fn bandwidth_cap() {
+    let _timing = emulator_test_lock();
     let mut emulator = Emulator::start(2);
     let (a_tx, _) = crossbeam_channel::unbounded();
     let (b_tx, b_rx) = crossbeam_channel::unbounded();
@@ -195,9 +203,13 @@ fn endpoint_seq_gap_is_fatal() {
     let (b_tx, b_rx) = crossbeam_channel::unbounded();
     let (link_a, link_b) = direct_link_pair(a, b, a_tx, b_tx);
 
-    let mut ep_a = Endpoint::new(a, a_rx);
+    let mut ep_a_peers = BTreeMap::new();
+    ep_a_peers.insert(b, a_rx);
+    let mut ep_a = Endpoint::new(a, ep_a_peers);
     ep_a.add_link(Box::new(link_a));
-    let mut ep_b = Endpoint::new(b, b_rx);
+    let mut ep_b_peers = BTreeMap::new();
+    ep_b_peers.insert(a, b_rx);
+    let mut ep_b = Endpoint::new(b, ep_b_peers);
     ep_b.add_link(Box::new(link_b));
 
     ep_b.send_envelope(a, 1, vec![Msg::Control(Control::TickDone(Tick(1)))])
@@ -270,41 +282,43 @@ impl PingActor {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn handle_envelope(
         &self,
         me: ActorId,
         from: ActorId,
         ep: &mut Endpoint,
         env: &Envelope,
-        emulated_one_way_ms: f64,
+        pending: &mut BTreeMap<(ActorId, u64), Instant>,
         waiting: Option<(ActorId, u64)>,
+        delivered_at: Instant,
     ) -> bool {
         let mut matched = false;
         for msg in &env.msgs {
             match msg {
                 Msg::Control(Control::Ping { nonce, .. }) => {
-                    let out_us = (emulated_one_way_ms * 1000.0).round() as u64;
                     ep.send_envelope(
                         from,
                         0,
                         vec![Msg::Control(Control::Pong {
                             nonce: *nonce,
-                            sent_ns: out_us,
+                            sent_ns: 0,
                         })],
                     )
                     .unwrap();
                 }
-                Msg::Control(Control::Pong { nonce, sent_ns, .. }) => {
-                    let out_ms = *sent_ns as f64 / 1000.0;
-                    let rtt_ms = out_ms + emulated_one_way_ms;
-                    self.rtts
-                        .lock()
-                        .expect("rtts")
-                        .entry((me, from))
-                        .or_default()
-                        .push(rtt_ms);
-                    if waiting == Some((from, *nonce)) {
-                        matched = true;
+                Msg::Control(Control::Pong { nonce, .. }) => {
+                    if let Some(sent_at) = pending.remove(&(from, *nonce)) {
+                        let rtt_ms = delivered_at.duration_since(sent_at).as_secs_f64() * 1000.0;
+                        self.rtts
+                            .lock()
+                            .expect("rtts")
+                            .entry((me, from))
+                            .or_default()
+                            .push(rtt_ms);
+                        if waiting == Some((from, *nonce)) {
+                            matched = true;
+                        }
                     }
                 }
                 Msg::Control(_) => {}
@@ -313,13 +327,21 @@ impl PingActor {
         matched
     }
 
-    fn service_until_quiet(&self, me: ActorId, ep: &mut Endpoint) {
+    fn service_until_quiet(
+        &self,
+        me: ActorId,
+        ep: &mut Endpoint,
+        pending: &mut BTreeMap<(ActorId, u64), Instant>,
+    ) {
         let mut last_activity = Instant::now();
         let deadline = Instant::now() + PING_SERVICE_DEADLINE;
         while Instant::now() < deadline {
-            match recv_ping_envelope(ep, Duration::from_millis(10)) {
-                Ok(Some((from, env, delay_ms))) => {
-                    self.handle_envelope(me, from, ep, &env, delay_ms, None);
+            if drain_ping_envelopes(self, me, ep, pending, None) {
+                last_activity = Instant::now();
+            }
+            match recv_ping_envelope(ep, Duration::from_micros(100)) {
+                Ok(Some((from, env, delivered_at))) => {
+                    self.handle_envelope(me, from, ep, &env, pending, None, delivered_at);
                     last_activity = Instant::now();
                 }
                 Ok(None) => {}
@@ -349,9 +371,11 @@ impl Actor for PingActor {
             .filter(|p| p.numeric() < me.numeric())
             .collect::<Vec<_>>();
 
+        let mut pending: BTreeMap<(ActorId, u64), Instant> = BTreeMap::new();
+
         if lower_peers.is_empty() {
             self.actors_finished.fetch_add(1, Ordering::SeqCst);
-            self.service_until_quiet(me, &mut ep);
+            self.service_until_quiet(me, &mut ep, &mut pending);
             return;
         }
 
@@ -369,23 +393,30 @@ impl Actor for PingActor {
                     record_error(&self.errors, format!("{me:?} send ping to {peer:?}: {e}"));
                     continue;
                 }
+                pending.insert((*peer, nonce), Instant::now());
                 let waiting = (*peer, nonce);
                 let ping_deadline = Instant::now() + PING_WAIT_TIMEOUT;
                 let mut got = false;
                 while Instant::now() < ping_deadline {
+                    if drain_ping_envelopes(&self, me, &mut ep, &mut pending, Some(waiting)) {
+                        received += 1;
+                        got = true;
+                        break;
+                    }
                     let remaining = ping_deadline.saturating_duration_since(Instant::now());
                     if remaining.is_zero() {
                         break;
                     }
-                    match recv_ping_envelope(&mut ep, remaining) {
-                        Ok(Some((from, env, delay_ms))) => {
+                    match recv_ping_envelope(&mut ep, remaining.min(Duration::from_micros(100))) {
+                        Ok(Some((from, env, delivered_at))) => {
                             if self.handle_envelope(
                                 me,
                                 from,
                                 &mut ep,
                                 &env,
-                                delay_ms,
+                                &mut pending,
                                 Some(waiting),
+                                delivered_at,
                             ) {
                                 received += 1;
                                 got = true;
@@ -403,6 +434,7 @@ impl Actor for PingActor {
                     }
                 }
                 if !got {
+                    pending.remove(&(*peer, nonce));
                     record_error(
                         &self.errors,
                         format!("{me:?} timed out waiting for pong from {peer:?} nonce {nonce}"),
@@ -419,14 +451,30 @@ impl Actor for PingActor {
         }
 
         self.actors_finished.fetch_add(1, Ordering::SeqCst);
-        self.service_until_quiet(me, &mut ep);
+        self.service_until_quiet(me, &mut ep, &mut pending);
     }
+}
+
+fn drain_ping_envelopes(
+    actor: &PingActor,
+    me: ActorId,
+    ep: &mut Endpoint,
+    pending: &mut BTreeMap<(ActorId, u64), Instant>,
+    waiting: Option<(ActorId, u64)>,
+) -> bool {
+    let mut matched = false;
+    while let Ok(Some((from, env, delivered_at))) = recv_ping_envelope(ep, Duration::ZERO) {
+        if actor.handle_envelope(me, from, ep, &env, pending, waiting, delivered_at) {
+            matched = true;
+        }
+    }
+    matched
 }
 
 fn recv_ping_envelope(
     ep: &mut Endpoint,
     timeout: Duration,
-) -> Result<Option<(ActorId, Envelope, f64)>, NetError> {
+) -> Result<Option<(ActorId, Envelope, Instant)>, NetError> {
     match ep.recv(timeout)? {
         None => Ok(None),
         Some(inbound) => {
@@ -436,7 +484,7 @@ fn recv_ping_envelope(
                 )));
             }
             let env = decode_envelope(&inbound.frame.body)?;
-            Ok(Some((inbound.from, env, inbound.emulated_one_way_ms)))
+            Ok(Some((inbound.from, env, inbound.delivered_at)))
         }
     }
 }
@@ -517,6 +565,7 @@ fn mean_rtt_by_class(
 
 #[test]
 fn ping_pong_all_links() {
+    let _timing = emulator_test_lock();
     let layout = Layout::new(LayoutKind::Grid, 288, 96, 3, 3, 0);
     let topo = topology(&layout, 1);
     assert_eq!(shard_neighbor_link_count(&layout), 20);

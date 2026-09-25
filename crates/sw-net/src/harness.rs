@@ -87,38 +87,47 @@ fn link_seed(net: &NetConfig, low: ActorId, high: ActorId) -> u64 {
 
 type ActorEndpoints = Vec<(Box<dyn Actor>, Endpoint)>;
 
+fn peer_inbound(
+    peer_tx: &mut BTreeMap<(ActorId, ActorId), Sender<Inbound>>,
+    peer_rx: &mut BTreeMap<(ActorId, ActorId), Receiver<Inbound>>,
+    dest: ActorId,
+    src: ActorId,
+) -> Sender<Inbound> {
+    let key = (dest, src);
+    if let Some(tx) = peer_tx.get(&key) {
+        return tx.clone();
+    }
+    let (tx, rx) = crossbeam_channel::unbounded();
+    peer_tx.insert(key, tx.clone());
+    peer_rx.insert(key, rx);
+    tx
+}
+
 fn build_endpoints(
     actors: Vec<Box<dyn Actor>>,
     topo: &Topology,
     net: &NetConfig,
     emulated: bool,
 ) -> Result<(ActorEndpoints, Vec<Emulator>), NetError> {
-    let mut inbound_tx: BTreeMap<ActorId, Sender<Inbound>> = BTreeMap::new();
-    let mut inbound_rx: BTreeMap<ActorId, Receiver<Inbound>> = BTreeMap::new();
-
-    for actor in &actors {
-        let id = actor.id();
-        let (tx, rx) = crossbeam_channel::unbounded();
-        inbound_tx.insert(id, tx);
-        inbound_rx.insert(id, rx);
-    }
-
+    let actor_ids: BTreeMap<ActorId, ()> = actors.iter().map(|a| (a.id(), ())).collect();
+    let mut peer_tx: BTreeMap<(ActorId, ActorId), Sender<Inbound>> = BTreeMap::new();
+    let mut peer_rx: BTreeMap<(ActorId, ActorId), Receiver<Inbound>> = BTreeMap::new();
     let mut link_map: BTreeMap<(ActorId, ActorId), Box<dyn Link>> = BTreeMap::new();
     let mut emulators = Vec::new();
 
     for &(low, high, class) in &topo.links {
         let profile = net.profile_for_class(class)?;
-        let low_tx = inbound_tx.get(&low).expect("low inbound").clone();
-        let high_tx = inbound_tx.get(&high).expect("high inbound").clone();
+        let to_low = peer_inbound(&mut peer_tx, &mut peer_rx, low, high);
+        let to_high = peer_inbound(&mut peer_tx, &mut peer_rx, high, low);
 
         if emulated {
             let mut emulator = Emulator::start(link_seed(net, low, high));
-            let (low_link, high_link) = emulator.link_pair(low, high, profile, low_tx, high_tx);
+            let (low_link, high_link) = emulator.link_pair(low, high, profile, to_low, to_high);
             link_map.insert((low, high), Box::new(low_link));
             link_map.insert((high, low), Box::new(high_link));
             emulators.push(emulator);
         } else {
-            let (low_link, high_link) = direct_link_pair(low, high, low_tx, high_tx);
+            let (low_link, high_link) = direct_link_pair(low, high, to_low, to_high);
             link_map.insert((low, high), Box::new(low_link));
             link_map.insert((high, low), Box::new(high_link));
         }
@@ -127,8 +136,17 @@ fn build_endpoints(
     let mut out = Vec::new();
     for actor in actors {
         let id = actor.id();
-        let mut ep = Endpoint::new(id, inbound_rx.remove(&id).expect("rx"));
-        for peer in inbound_tx.keys() {
+        let mut rx_map: BTreeMap<ActorId, Receiver<Inbound>> = BTreeMap::new();
+        for peer in actor_ids.keys() {
+            if *peer == id {
+                continue;
+            }
+            if let Some(rx) = peer_rx.remove(&(id, *peer)) {
+                rx_map.insert(*peer, rx);
+            }
+        }
+        let mut ep = Endpoint::new(id, rx_map);
+        for peer in actor_ids.keys() {
             if *peer == id {
                 continue;
             }

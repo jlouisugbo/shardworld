@@ -62,5 +62,5 @@ Env-gated test flags (from `docs/projects/00-INDEX.md`): `SW_PROCESS_TESTS=1`, `
 - [P4-T1a] Minimal Control-only Msg enum until P4-T1b adds the full catalog.
 - [P4-T2] Emulator jitter is uniform in [−j, +j] (mean = base); reorder adds uniform extra delay.
 - [P4-T3] One emulator timer thread per undirected topology link so large layouts do not share one queue.
-- [P4-T3] ping_pong RTT sums emulated one-way delays from Inbound.emulated_one_way_ms (out leg echoed in Pong.sent_ns) — matches profiles under concurrent mesh load.
+- [P4-T3] ping_pong RTT is elapsed time from Ping send to Pong delivery (timer-wheel deliver_at at inbound handoff); mean per link class within 10% of 2 × base.
 

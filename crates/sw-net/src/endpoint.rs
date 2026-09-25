@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 use std::time::Duration;
 
-use crossbeam_channel::Receiver;
+use crossbeam_channel::{Receiver, Select};
 use sw_proto::{ActorId, Envelope, FrameKind, Msg, decode_envelope, encode_envelope};
 
 use crate::error::NetError;
@@ -10,17 +10,17 @@ use crate::link::{Frame, Inbound, Link, LinkStats};
 pub struct Endpoint {
     me: ActorId,
     links: BTreeMap<ActorId, Box<dyn Link>>,
-    rx: Receiver<Inbound>,
+    peer_rx: BTreeMap<ActorId, Receiver<Inbound>>,
     send_seq: BTreeMap<ActorId, u64>,
     recv_seq: BTreeMap<ActorId, u64>,
 }
 
 impl Endpoint {
-    pub fn new(me: ActorId, rx: Receiver<Inbound>) -> Self {
+    pub fn new(me: ActorId, peer_rx: BTreeMap<ActorId, Receiver<Inbound>>) -> Self {
         Self {
             me,
             links: BTreeMap::new(),
-            rx,
+            peer_rx,
             send_seq: BTreeMap::new(),
             recv_seq: BTreeMap::new(),
         }
@@ -91,10 +91,35 @@ impl Endpoint {
     }
 
     pub fn recv(&mut self, timeout: Duration) -> Result<Option<Inbound>, NetError> {
-        match self.rx.recv_timeout(timeout) {
-            Ok(inbound) => Ok(Some(inbound)),
-            Err(crossbeam_channel::RecvTimeoutError::Timeout) => Ok(None),
-            Err(crossbeam_channel::RecvTimeoutError::Disconnected) => Err(NetError::Closed),
+        if self.peer_rx.is_empty() {
+            return Ok(None);
+        }
+
+        for rx in self.peer_rx.values() {
+            if let Ok(inbound) = rx.try_recv() {
+                return Ok(Some(inbound));
+            }
+        }
+
+        if timeout.is_zero() {
+            return Ok(None);
+        }
+
+        let receivers: Vec<&Receiver<Inbound>> = self.peer_rx.values().collect();
+        let mut sel = Select::new();
+        for rx in &receivers {
+            sel.recv(rx);
+        }
+
+        match sel.select_timeout(timeout) {
+            Ok(oper) => {
+                let idx = oper.index();
+                match oper.recv(receivers[idx]) {
+                    Ok(inbound) => Ok(Some(inbound)),
+                    Err(_) => Err(NetError::Closed),
+                }
+            }
+            Err(crossbeam_channel::SelectTimeoutError) => Ok(None),
         }
     }
 

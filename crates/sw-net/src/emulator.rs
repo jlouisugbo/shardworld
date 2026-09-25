@@ -82,7 +82,7 @@ enum TimerEvent {
     Deliver {
         dir_id: DirectionId,
         bytes: Vec<u8>,
-        one_way_us: u64,
+        deliver_at: Instant,
     },
     Retransmit {
         dir_id: DirectionId,
@@ -315,6 +315,21 @@ fn handle_send(inner: &mut EmuState, dir_id: DirectionId, frame: &Frame) {
     schedule_retransmit(inner, dir_id, pseq, deadline);
 }
 
+const SHORT_DELAY_SPIN: Duration = Duration::from_millis(3);
+
+fn next_delivery_at(inner: &EmuState) -> Option<Instant> {
+    inner
+        .heap
+        .peek()
+        .map(|Reverse(scheduled)| scheduled.deliver_at)
+}
+
+fn process_send(inner: &Arc<Mutex<EmuState>>, dir_id: DirectionId, frame: &Frame) {
+    let mut inner = inner.lock().expect("emu state");
+    handle_send(&mut inner, dir_id, frame);
+    drain_due(&mut inner, Instant::now());
+}
+
 #[allow(clippy::needless_pass_by_value)]
 fn emulator_thread(state: Arc<Mutex<EmuState>>, cmd_rx: Receiver<EmulatorCmd>) {
     loop {
@@ -327,19 +342,50 @@ fn emulator_thread(state: Arc<Mutex<EmuState>>, cmd_rx: Receiver<EmulatorCmd>) {
         while let Ok(cmd) = cmd_rx.try_recv() {
             match cmd {
                 EmulatorCmd::Send { dir_id, frame } => {
-                    let mut inner = state.lock().expect("emu state");
-                    handle_send(&mut inner, dir_id, &frame);
-                    drain_due(&mut inner, Instant::now());
+                    process_send(&state, dir_id, &frame);
                 }
                 EmulatorCmd::Shutdown => return,
             }
         }
 
+        let wait = {
+            let inner = state.lock().expect("emu state");
+            match next_delivery_at(&inner) {
+                Some(at) => at.saturating_duration_since(Instant::now()),
+                None => Duration::from_micros(200),
+            }
+        };
+        if wait.is_zero() {
+            continue;
+        }
+
+        if wait <= SHORT_DELAY_SPIN {
+            let deadline = Instant::now() + wait;
+            while Instant::now() < deadline {
+                while let Ok(cmd) = cmd_rx.try_recv() {
+                    match cmd {
+                        EmulatorCmd::Send { dir_id, frame } => {
+                            process_send(&state, dir_id, &frame);
+                        }
+                        EmulatorCmd::Shutdown => return,
+                    }
+                }
+                {
+                    let mut inner = state.lock().expect("emu state");
+                    drain_due(&mut inner, Instant::now());
+                }
+                let remaining = deadline.saturating_duration_since(Instant::now());
+                if remaining.is_zero() {
+                    break;
+                }
+                thread::sleep(remaining.min(Duration::from_micros(31)));
+            }
+            continue;
+        }
+
         match cmd_rx.recv_timeout(Duration::from_micros(200)) {
             Ok(EmulatorCmd::Send { dir_id, frame }) => {
-                let mut inner = state.lock().expect("emu state");
-                handle_send(&mut inner, dir_id, &frame);
-                drain_due(&mut inner, Instant::now());
+                process_send(&state, dir_id, &frame);
             }
             Ok(EmulatorCmd::Shutdown) => return,
             Err(crossbeam_channel::RecvTimeoutError::Timeout) => {}
@@ -358,9 +404,9 @@ fn drain_due(inner: &mut EmuState, now: Instant) {
             TimerEvent::Deliver {
                 dir_id,
                 bytes,
-                one_way_us,
+                deliver_at,
             } => {
-                handle_deliver(inner, dir_id, &bytes, one_way_us);
+                handle_deliver(inner, dir_id, &bytes, deliver_at);
             }
             TimerEvent::Retransmit { dir_id, pseq } => {
                 handle_retransmit(inner, dir_id, pseq);
@@ -369,7 +415,7 @@ fn drain_due(inner: &mut EmuState, now: Instant) {
     }
 }
 
-fn handle_deliver(inner: &mut EmuState, dir_id: DirectionId, bytes: &[u8], one_way_us: u64) {
+fn handle_deliver(inner: &mut EmuState, dir_id: DirectionId, bytes: &[u8], deliver_at: Instant) {
     let ack_to_send = {
         let Some(dir) = inner.directions.get_mut(&dir_id) else {
             return;
@@ -398,10 +444,10 @@ fn handle_deliver(inner: &mut EmuState, dir_id: DirectionId, bytes: &[u8], one_w
                     return;
                 }
                 if pseq == dir.next_expected {
-                    deliver_frame(dir, &body, one_way_us);
+                    deliver_frame(dir, &body, deliver_at);
                     dir.next_expected += 1;
                     while let Some(next_body) = dir.reorder_buf.remove(&dir.next_expected) {
-                        deliver_frame(dir, &next_body, one_way_us);
+                        deliver_frame(dir, &next_body, deliver_at);
                         dir.next_expected += 1;
                     }
                     Some(dir.next_expected - 1)
@@ -413,7 +459,7 @@ fn handle_deliver(inner: &mut EmuState, dir_id: DirectionId, bytes: &[u8], one_w
                 }
             }
             WirePacket::Raw { body } => {
-                deliver_frame(dir, &body, one_way_us);
+                deliver_frame(dir, &body, deliver_at);
                 None
             }
         }
@@ -424,12 +470,12 @@ fn handle_deliver(inner: &mut EmuState, dir_id: DirectionId, bytes: &[u8], one_w
     }
 }
 
-fn deliver_frame(dir: &mut Direction, wire: &[u8], one_way_us: u64) {
+fn deliver_frame(dir: &mut Direction, wire: &[u8], deliver_at: Instant) {
     let (header, body) = sw_proto::decode_frame(wire).expect("valid wire frame");
     record_recv(&dir.stats, wire.len() as u64);
     let _ = dir.deliver_tx.send(Inbound {
         from: dir.me,
-        emulated_one_way_ms: one_way_us as f64 / 1000.0,
+        delivered_at: deliver_at,
         frame: Frame {
             kind: header.kind,
             body: body.to_vec(),
@@ -534,7 +580,7 @@ fn schedule_transmit(inner: &mut EmuState, dir_id: DirectionId, bytes: Vec<u8>, 
         event: TimerEvent::Deliver {
             dir_id,
             bytes,
-            one_way_us: (delay_ms * 1000.0).round() as u64,
+            deliver_at,
         },
     }));
 }
