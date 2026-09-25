@@ -1,5 +1,5 @@
 # shardworld progress
-Updated: 2026-09-24 20:09 EDT   Stage: 1 complete, next is stage 2   Milestone: —
+Updated: 2026-09-24 20:15 EDT   Stage: 2 in progress   Milestone: —
 
 ## Tickets
 | Ticket | Status (todo/in-progress/review/merged/blocked) | Branch | Agent | Notes |
@@ -55,13 +55,15 @@ Updated: 2026-09-24 20:09 EDT   Stage: 1 complete, next is stage 2   Milestone: 
 | P12-T3 | todo | — | — | Report |
 | P13-T1 | todo | — | — | Fault campaign |
 | P13-T2 | todo | — | — | Acked handoffs |
+| SIDE-ci-tools | merged | wt/SIDE-ci-tools | — | merge 3c9b3d0d89097961f5d4ec9b4ad34e7eb24fd607; optional env-gated-toxiproxy / env-gated-postgres jobs |
 
 ## Gates
 | Stage | ci.sh | determinism | long tests | gated tests not run |
 | --- | --- | --- | --- | --- |
 | 0 (setup) | n/a | n/a | n/a | n/a |
 | 1 (P0) | PASS | n/a (starts stage 4) | not required yet | toxiproxy, tc, ip missing on macOS |
-| 2+ | pending | pending | pending | SW_PROCESS_TESTS, SW_TOXIPROXY, SW_NETEM, SW_POSTGRES_URL, nightly fuzz |
+| SIDE-ci-tools | PASS (`==> CI OK`) | n/a | n/a | toxiproxy/netem still gated on this macOS host; optional GHA jobs `env-gated-toxiproxy` / `env-gated-postgres` (skipped on PRs and main pushes) |
+| 2+ | pending (P1/P4/P11 still running) | pending | pending | SW_PROCESS_TESTS, SW_TOXIPROXY, SW_NETEM, SW_POSTGRES_URL, nightly fuzz |
 
 ## Edge cases E01–E35
 | ID | Status (pass/fail/pending/gated) | Test or scenario |
@@ -103,10 +105,12 @@ Updated: 2026-09-24 20:09 EDT   Stage: 1 complete, next is stage 2   Milestone: 
 | E35 | pending | E35_vehicle_two_riders — cart with two passengers crossing |
 
 ## Open issues / blocked
-- None — P0 merged and gated; stage 2 not started.
+- None — SIDE-ci-tools merged and gated; stage 2 still in progress. toxiproxy/netem remain gated on this macOS host except the documented optional GitHub Actions jobs.
 
 ## Running in parallel right now
-- none
+- P1-T1 (wt/P1-T1)
+- P4-T1a (wt/P4-T1a)
+- P11-T1 (wt/P11-T1)
 
 ## Next
-- Stage 2 slots P1-T1, P4-T1a, P11-T1, and side task SIDE-ci-tools
+- Finish and review stage 2 slots P1-T1, P4-T1a, P11-T1 (not merged yet)
