@@ -2,7 +2,9 @@ mod block;
 mod chunk;
 mod entity;
 mod grid;
+mod group;
 mod item;
+mod kinds;
 mod math;
 mod section;
 
@@ -13,6 +15,8 @@ pub use block::*;
 pub use chunk::*;
 pub use entity::*;
 pub use grid::*;
+pub use group::*;
 pub use item::*;
+pub use kinds::*;
 pub use math::*;
 pub use section::*;

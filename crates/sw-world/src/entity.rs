@@ -224,3 +224,31 @@ impl Entity {
         ChunkPos::containing(self.pos.x, self.pos.z)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use sw_core::{Config, ShardId};
+
+    fn kind_table() -> EntityKindTable {
+        let cfg = Config::from_toml_str(include_str!("../../../config/default.toml"))
+            .unwrap()
+            .validate()
+            .unwrap();
+        EntityKindTable::from_config(&cfg).expect("entity_kinds in default config")
+    }
+
+    #[test]
+    fn entity_new_uses_kind_table() {
+        let kinds = kind_table();
+        let id = EntityId::new(ShardId(1), 1).unwrap();
+        let player = Entity::new(id, EntityKind::Player, DVec3::new(0.0, 64.0, 0.0), &kinds);
+        assert_eq!(player.health, kinds.info(EntityKind::Player).max_health);
+        assert_eq!(player.inventory.len(), 36);
+
+        let cow_id = EntityId::new(ShardId(1), 2).unwrap();
+        let cow = Entity::new(cow_id, EntityKind::Cow, DVec3::ZERO, &kinds);
+        assert_eq!(cow.health, kinds.info(EntityKind::Cow).max_health);
+        assert!(cow.inventory.is_empty());
+    }
+}
