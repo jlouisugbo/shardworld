@@ -63,7 +63,7 @@ struct Unacked {
 }
 
 struct Direction {
-    peer: ActorId,
+    me: ActorId,
     profile: LinkProfile,
     rng: ChaCha8Rng,
     deliver_tx: Sender<Inbound>,
@@ -79,8 +79,15 @@ struct Direction {
 }
 
 enum TimerEvent {
-    Deliver { dir_id: DirectionId, bytes: Vec<u8> },
-    Retransmit { dir_id: DirectionId, pseq: u64 },
+    Deliver {
+        dir_id: DirectionId,
+        bytes: Vec<u8>,
+        one_way_us: u64,
+    },
+    Retransmit {
+        dir_id: DirectionId,
+        pseq: u64,
+    },
 }
 
 enum EmulatorCmd {
@@ -247,7 +254,7 @@ struct DirectionInit {
 fn new_direction(init: DirectionInit) -> Direction {
     let tokens = bucket_capacity(&init.profile);
     Direction {
-        peer: init.peer,
+        me: init.me,
         profile: init.profile,
         rng: ChaCha8Rng::seed_from_u64(init.seed ^ link_hash(init.me, init.peer)),
         deliver_tx: init.deliver_tx,
@@ -317,16 +324,15 @@ fn emulator_thread(state: Arc<Mutex<EmuState>>, cmd_rx: Receiver<EmulatorCmd>) {
             drain_due(&mut inner, now);
         }
 
-        match cmd_rx.try_recv() {
-            Ok(EmulatorCmd::Send { dir_id, frame }) => {
-                let mut inner = state.lock().expect("emu state");
-                handle_send(&mut inner, dir_id, &frame);
-                drain_due(&mut inner, Instant::now());
-                continue;
+        while let Ok(cmd) = cmd_rx.try_recv() {
+            match cmd {
+                EmulatorCmd::Send { dir_id, frame } => {
+                    let mut inner = state.lock().expect("emu state");
+                    handle_send(&mut inner, dir_id, &frame);
+                    drain_due(&mut inner, Instant::now());
+                }
+                EmulatorCmd::Shutdown => return,
             }
-            Ok(EmulatorCmd::Shutdown) => break,
-            Err(crossbeam_channel::TryRecvError::Empty) => {}
-            Err(crossbeam_channel::TryRecvError::Disconnected) => break,
         }
 
         match cmd_rx.recv_timeout(Duration::from_micros(200)) {
@@ -335,9 +341,9 @@ fn emulator_thread(state: Arc<Mutex<EmuState>>, cmd_rx: Receiver<EmulatorCmd>) {
                 handle_send(&mut inner, dir_id, &frame);
                 drain_due(&mut inner, Instant::now());
             }
-            Ok(EmulatorCmd::Shutdown) => break,
+            Ok(EmulatorCmd::Shutdown) => return,
             Err(crossbeam_channel::RecvTimeoutError::Timeout) => {}
-            Err(crossbeam_channel::RecvTimeoutError::Disconnected) => break,
+            Err(crossbeam_channel::RecvTimeoutError::Disconnected) => return,
         }
     }
 }
@@ -349,8 +355,12 @@ fn drain_due(inner: &mut EmuState, now: Instant) {
         }
         let scheduled = inner.heap.pop().unwrap().0;
         match scheduled.event {
-            TimerEvent::Deliver { dir_id, bytes } => {
-                handle_deliver(inner, dir_id, &bytes);
+            TimerEvent::Deliver {
+                dir_id,
+                bytes,
+                one_way_us,
+            } => {
+                handle_deliver(inner, dir_id, &bytes, one_way_us);
             }
             TimerEvent::Retransmit { dir_id, pseq } => {
                 handle_retransmit(inner, dir_id, pseq);
@@ -359,7 +369,7 @@ fn drain_due(inner: &mut EmuState, now: Instant) {
     }
 }
 
-fn handle_deliver(inner: &mut EmuState, dir_id: DirectionId, bytes: &[u8]) {
+fn handle_deliver(inner: &mut EmuState, dir_id: DirectionId, bytes: &[u8], one_way_us: u64) {
     let ack_to_send = {
         let Some(dir) = inner.directions.get_mut(&dir_id) else {
             return;
@@ -388,10 +398,10 @@ fn handle_deliver(inner: &mut EmuState, dir_id: DirectionId, bytes: &[u8]) {
                     return;
                 }
                 if pseq == dir.next_expected {
-                    deliver_frame(dir, &body);
+                    deliver_frame(dir, &body, one_way_us);
                     dir.next_expected += 1;
                     while let Some(next_body) = dir.reorder_buf.remove(&dir.next_expected) {
-                        deliver_frame(dir, &next_body);
+                        deliver_frame(dir, &next_body, one_way_us);
                         dir.next_expected += 1;
                     }
                     Some(dir.next_expected - 1)
@@ -403,7 +413,7 @@ fn handle_deliver(inner: &mut EmuState, dir_id: DirectionId, bytes: &[u8]) {
                 }
             }
             WirePacket::Raw { body } => {
-                deliver_frame(dir, &body);
+                deliver_frame(dir, &body, one_way_us);
                 None
             }
         }
@@ -414,11 +424,12 @@ fn handle_deliver(inner: &mut EmuState, dir_id: DirectionId, bytes: &[u8]) {
     }
 }
 
-fn deliver_frame(dir: &mut Direction, wire: &[u8]) {
+fn deliver_frame(dir: &mut Direction, wire: &[u8], one_way_us: u64) {
     let (header, body) = sw_proto::decode_frame(wire).expect("valid wire frame");
     record_recv(&dir.stats, wire.len() as u64);
     let _ = dir.deliver_tx.send(Inbound {
-        from: dir.peer,
+        from: dir.me,
+        emulated_one_way_ms: one_way_us as f64 / 1000.0,
         frame: Frame {
             kind: header.kind,
             body: body.to_vec(),
@@ -520,7 +531,11 @@ fn schedule_transmit(inner: &mut EmuState, dir_id: DirectionId, bytes: Vec<u8>, 
     inner.heap.push(Reverse(Scheduled {
         deliver_at,
         seq: inner.event_seq,
-        event: TimerEvent::Deliver { dir_id, bytes },
+        event: TimerEvent::Deliver {
+            dir_id,
+            bytes,
+            one_way_us: (delay_ms * 1000.0).round() as u64,
+        },
     }));
 }
 

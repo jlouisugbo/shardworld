@@ -4,16 +4,17 @@ use sw_proto::{ActorId, FrameKind, encode_frame};
 
 use crate::error::NetError;
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Frame {
     pub kind: FrameKind,
     pub body: Vec<u8>,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Inbound {
     pub from: ActorId,
     pub frame: Frame,
+    pub emulated_one_way_ms: f64,
 }
 
 #[derive(Default, Clone, Debug)]

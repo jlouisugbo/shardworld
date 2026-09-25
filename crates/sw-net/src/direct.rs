@@ -47,6 +47,7 @@ impl Link for DirectLink {
             .send(Inbound {
                 from: self.me,
                 frame,
+                emulated_one_way_ms: 0.0,
             })
             .map_err(|_| NetError::Closed)?;
         Ok(())
