@@ -5,5 +5,6 @@
 //! `requires`, because nothing checks a `requires` clause in an ordinary cargo build.
 
 pub mod coords;
+pub mod islands;
 pub mod layout;
 pub mod morton;
