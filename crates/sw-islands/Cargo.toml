@@ -16,3 +16,13 @@ workspace = true
 sw-core.workspace = true
 sw-world.workspace = true
 sw-rules.workspace = true
+sw-verified.workspace = true
+thiserror.workspace = true
+
+[dev-dependencies]
+criterion.workspace = true
+proptest.workspace = true
+
+[[bench]]
+name = "build"
+harness = false

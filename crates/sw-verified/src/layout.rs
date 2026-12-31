@@ -227,28 +227,48 @@ impl Partition {
             let (row, col) = self.cell(id as int);
             self.lemma_bounds(row, col);
         }
-        let (n, s, id) = (self.per_row, self.shard_chunks, id as i32);
-        let (row, col) = match self.pattern {
+        let s = self.shard_chunks;
+        let (row, col) = self.cell_at(id);
+        let (x0, x1) = match self.pattern {
+            Pattern::Brick { offset } if row % 2 == 1 => (
+                if col == 0 { 0 } else { offset + (col - 1) * s },
+                if col == self.per_row { self.per_row * s } else { offset + col * s },
+            ),
+            _ => (col * s, (col + 1) * s),
+        };
+        Some(Rect { x0, z0: row * s, x1, z1: (row + 1) * s })
+    }
+
+    /// Separate from `rect`, and with one clause per component, because the solver otherwise fails
+    /// under some random seeds.
+    fn cell_at(&self, id: u32) -> (r: (i32, i32))
+        requires
+            id < self.count(),
+        ensures
+            r.0 == self.cell(id as int).0,
+            r.1 == self.cell(id as int).1,
+    {
+        proof {
+            use_type_invariant(self);
+            self.lemma_cell(id as int);
+        }
+        let (n, id) = (self.per_row, id as i32);
+        match self.pattern {
             Pattern::Grid => (id / n, id % n),
             Pattern::Brick { .. } => {
-                let pair = id / (2 * n + 1);
-                let rest = id % (2 * n + 1);
+                let w = 2 * n + 1;
+                let pair = id / w;
+                let rest = id % w;
+                assert(w == 2 * self.per_row as int + 1);
+                assert(pair == id as int / (2 * self.per_row as int + 1));
+                assert(rest == id as int % (2 * self.per_row as int + 1));
                 if rest < n {
                     (2 * pair, rest)
                 } else {
                     (2 * pair + 1, rest - n)
                 }
             },
-        };
-        assert((row as int, col as int) == self.cell(id as int));
-        let (x0, x1) = match self.pattern {
-            Pattern::Brick { offset } if row % 2 == 1 => (
-                if col == 0 { 0 } else { offset + (col - 1) * s },
-                if col == n { n * s } else { offset + col * s },
-            ),
-            _ => (col * s, (col + 1) * s),
-        };
-        Some(Rect { x0, z0: row * s, x1, z1: (row + 1) * s })
+        }
     }
 
     fn first_in_row(pattern: Pattern, per_row: i32, row: i32) -> (start: i32)

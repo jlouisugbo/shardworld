@@ -84,3 +84,12 @@ Env-gated test flags (from `docs/projects/00-INDEX.md`): `SW_PROCESS_TESTS=1`, `
 - [V4] At-most-once delivery is assumed of the links (`seq` check), not proved - `receive` refuses a duplicate only while the shard still owns the entity.
 - [V4] Global freshness of spawned ids is assumed - player ids come from the gateway, so a shard cannot check them.
 - [V4] `detach` trusts the caller's member list - group links live in the payload, which the proofs keep opaque.
+- [V2] The union-find always links the larger root under the smaller one instead of by size - parents never exceed children, so termination is immediate and each root is its island's smallest chunk, which gives the numbering. It is private to `sw-verified`; `sw-islands` exports no `UnionFind` because nothing needs one.
+- [V2] One forward-moving cursor per `dx` replaces `pos_to_idx` and the offset table - both lists are sorted, so no hash lookups are needed.
+- [V2] Footprints are found by labelling each loaded chunk with the island that reaches it, not by expanding each island - every loaded chunk gets at most one label, and the lists come out sorted without a sort or dedup.
+- [V2] `build_islands` takes the loaded chunks in ascending order (e.g. `chunks.keys().copied()`) instead of a `loaded` closure - a list cannot change its answer between calls, so the footprint contract refers to one fixed set.
+- [V2] `build_islands` returns `Result` and rejects unsorted lists, a negative buffer, and `u32::MAX` or more active chunks; `out` is then empty - unverified callers could break a `requires` unnoticed.
+- [V2] No `debug_assert!` for disjoint footprints - it is proved. `lemma_unique` also proves that the contract has one solution, so the plan depends only on the input sets.
+- [V2] Weights and the schedule stay in unverified `sw-islands`, and weight sums saturate - they affect only load balancing, not safety.
+- [V2] `island_build_us` for B = 1 with every chunk of the area loaded, median over four runs on a 10-core Apple Silicon laptop in use: 1k active in 96×96 0.08 ms, 10k in 192×192 0.63 ms (0.59 to 0.69, target < 1 ms), 50k in 288×288 2.8 ms (2.5 to 4.8) - criterion, `cargo bench -p sw-islands`.
+- [V3] `Partition::rect` gets its row and column from `cell_at`, which spells out its arithmetic - the inline proof failed under about 1 in 10 solver seeds, so a Verus upgrade could have broken it. It now passes 100 seeds.
