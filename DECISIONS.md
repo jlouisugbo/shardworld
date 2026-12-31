@@ -102,3 +102,18 @@ Env-gated test flags (from `docs/projects/00-INDEX.md`): `SW_PROCESS_TESTS=1`, `
 - [V3] Islands are handed out with `par_bridge`, not `into_par_iter` as in P3-T4 - `into_par_iter` halves the list, so it does not start the heaviest islands first.
 - [V3] A schedule that does not list every island exactly once is an error - skipping an island would silently freeze its chunks.
 - [V3] Split plus merge with an empty tick, one thread, 1,471 of 9,216 chunks moved (1k active) / 15,442 of 36,864 (10k active): 0.21 ms / 4.8 ms for boxed chunks, 0.74 ms / 10.4 ms for `sw_world::Chunk` inline (520 bytes) - store chunks as `Box<Chunk>`. Median of three criterion runs on a 10-core laptop with load average about 45, so the parallel numbers (0.9 to 7 ms at 1k boxed) say little.
+
+## Join from Minecraft
+
+- [J1] `minecraft/` is its own Cargo workspace on a pinned nightly - azalea does not build on stable, and the main workspace stays on stable.
+- [J1] Use azalea's packets but our own framing - azalea buffers whatever length a client announces, and network input is untrusted.
+- [J1] Refuse to listen on addresses that are not loopback, private or Tailscale - accounts are not checked.
+- [J1] Refuse clients without the vanilla 26.4.1 data pack - azalea's copy of the registry contents loses data (the overworld's sky, for example), while the names and their order match the official data.
+- [J1] Read the creative slot packet ourselves - azalea 0.18.0 expects a length that the game does not send.
+- [J1] Drop unreadable packets while playing instead of disconnecting - frames stand alone, and azalea can misread packets we do not need. Unreadable packets before that end the connection.
+- [J1] One task owns the world and talks to connections over bounded channels; a player whose channel is full is removed - a slow client must not hold up the world or grow a queue.
+- [J1] The world validates moves (at most 10 blocks per packet and `limits.max_entity_speed` over a second) and block reach; connections only forward - in J3 the shard that owns a player decides.
+- [J1] Creative mode with noon fixed - no survival systems needed.
+- [J1] Generate flat chunks on demand and keep only changed ones - the full 288 x 288 chunks would take gigabytes.
+- [J1] Compute sky light per column - exact for the flat world, too dark under overhangs; real light propagation can come with real terrain.
+- [J1] No compression - the server is for loopback and private networks, and it can be added in `Connection` alone.

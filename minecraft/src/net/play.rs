@@ -1,0 +1,549 @@
+//! A player in the world: one task that carries client packets to the world and updates back.
+
+mod entry;
+
+use std::io::Cursor;
+
+use azalea_buf::{AzBuf, AzBufVar, BufReadError};
+use azalea_core::delta::LpVec3;
+use azalea_core::direction::Direction;
+use azalea_core::position::{BlockPos as McBlockPos, ChunkPos as McChunkPos, Vec3};
+use azalea_entity::LookDirection;
+use azalea_protocol::common::movements::{PositionMoveRotation, RelativeMovements};
+use azalea_protocol::packets::common::c_disconnect::ClientboundDisconnect;
+use azalea_protocol::packets::common::c_keep_alive::ClientboundKeepAlive;
+use azalea_protocol::packets::game::c_add_entity::ClientboundAddEntity;
+use azalea_protocol::packets::game::c_block_changed_ack::ClientboundBlockChangedAck;
+use azalea_protocol::packets::game::c_block_update::ClientboundBlockUpdate;
+use azalea_protocol::packets::game::c_chunk_batch_finished::ClientboundChunkBatchFinished;
+use azalea_protocol::packets::game::c_chunk_batch_start::ClientboundChunkBatchStart;
+use azalea_protocol::packets::game::c_entity_position_sync::{
+    ClientboundEntityPositionSync, PositionPath,
+};
+use azalea_protocol::packets::game::c_forget_level_chunk::ClientboundForgetLevelChunk;
+use azalea_protocol::packets::game::c_player_info_remove::ClientboundPlayerInfoRemove;
+use azalea_protocol::packets::game::c_player_position::ClientboundPlayerPosition;
+use azalea_protocol::packets::game::c_pong_response::ClientboundPongResponse;
+use azalea_protocol::packets::game::c_remove_entities::ClientboundRemoveEntities;
+use azalea_protocol::packets::game::c_rotate_head::ClientboundRotateHead;
+use azalea_protocol::packets::game::c_set_chunk_cache_center::ClientboundSetChunkCacheCenter;
+use azalea_protocol::packets::game::c_set_chunk_cache_radius::ClientboundSetChunkCacheRadius;
+use azalea_protocol::packets::game::s_interact::InteractionHand;
+use azalea_protocol::packets::game::s_player_action::Action;
+use azalea_protocol::packets::game::{ClientboundGamePacket, ServerboundGamePacket};
+use azalea_registry::builtin::{EntityKind, ItemKind};
+use sw_core::{BlockPos, ChunkPos};
+use sw_world::{BlockState, DVec3};
+use tokio::sync::mpsc;
+use tokio::time::{Instant, MissedTickBehavior, interval_at};
+use tracing::{debug, info};
+
+use super::chunk_encoding;
+use super::chunk_stream::ChunkStream;
+use super::connection::{Connection, ConnectionError, decode, message};
+use super::login::LoggedIn;
+use super::registries;
+use crate::blocks::{placed_by, to_minecraft};
+use crate::config::ServerConfig;
+use crate::movement::Pose;
+use crate::world::{ChunkSnapshot, PlayerEvent, PlayerId, Profile, WorldHandle, WorldUpdate};
+
+const UPDATE_QUEUE: usize = 1024;
+const UPDATES_PER_FLUSH: usize = 64;
+/// The id of the packet that [`creative_slot`] reads.
+const SET_CREATIVE_SLOT: u8 = 57;
+const MIN_VIEW_DISTANCE: u8 = 2;
+const MAX_STEP_CHUNKS: i32 = 1;
+const HOTBAR_SIZE: usize = 9;
+/// Where the hotbar starts in the inventory's slot numbers.
+const FIRST_HOTBAR_SLOT: u16 = 36;
+
+struct Session<'a> {
+    connection: &'a mut Connection,
+    world: &'a WorldHandle,
+    id: PlayerId,
+    pose: Pose,
+    chunks: ChunkStream,
+    max_view_distance: u8,
+    /// Until the client accepts the last teleport, it still reports positions from before it.
+    pending_teleport: Option<u32>,
+    last_teleport: u32,
+    unanswered_keep_alive: Option<u64>,
+    last_keep_alive: u64,
+    /// What each hotbar slot places.
+    hotbar: [Option<BlockState>; HOTBAR_SIZE],
+    selected: usize,
+}
+
+/// Runs until the player leaves. Always takes the player out of the world again.
+pub async fn run(
+    connection: &mut Connection,
+    config: &ServerConfig,
+    world: &WorldHandle,
+    id: PlayerId,
+    client: LoggedIn,
+) -> Result<(), ConnectionError> {
+    let name = client.profile.name.clone();
+    info!(name, id = id.0, "joined");
+    let result = play(connection, config, world, id, client).await;
+    // If the world has stopped, there is nothing left to leave.
+    let _ = world.send(id, PlayerEvent::Leave).await;
+    let goodbye = match &result {
+        Err(ConnectionError::Removed) => {
+            "The server stopped, you joined from another client, or your connection was too slow"
+                .to_owned()
+        }
+        Err(ConnectionError::Closed | ConnectionError::Io(_) | ConnectionError::WriteTimeout)
+        | Ok(()) => return result,
+        Err(error) => error.to_string(),
+    };
+    connection
+        .close::<ClientboundGamePacket>(ClientboundDisconnect {
+            reason: message(goodbye),
+        })
+        .await;
+    result
+}
+
+async fn play(
+    connection: &mut Connection,
+    config: &ServerConfig,
+    world: &WorldHandle,
+    id: PlayerId,
+    client: LoggedIn,
+) -> Result<(), ConnectionError> {
+    let (sender, mut updates) = mpsc::channel(UPDATE_QUEUE);
+    let profile = client.profile.clone();
+    let join = PlayerEvent::Join {
+        profile: client.profile,
+        updates: sender,
+    };
+    world.send(id, join).await?;
+    let Some(WorldUpdate::Joined { pose, bounds }) = updates.recv().await else {
+        return Err(ConnectionError::Removed);
+    };
+
+    let view_distance = clamp_view(client.view_distance, config.max_view_distance);
+    let mut session = Session {
+        connection,
+        world,
+        id,
+        pose,
+        chunks: ChunkStream::new(pose.chunk(), view_distance),
+        max_view_distance: config.max_view_distance,
+        pending_teleport: None,
+        last_teleport: 0,
+        unanswered_keep_alive: None,
+        last_keep_alive: 0,
+        hotbar: [None; HOTBAR_SIZE],
+        selected: 0,
+    };
+    let capacity = config.max_connections;
+    entry::send(&mut session, profile, bounds, view_distance, capacity)?;
+    session.request_chunks().await?;
+    session.connection.flush().await?;
+
+    let period = config.keep_alive_interval;
+    let mut keep_alive = interval_at(Instant::now() + period, period);
+    keep_alive.set_missed_tick_behavior(MissedTickBehavior::Delay);
+    let mut batch = Vec::with_capacity(UPDATES_PER_FLUSH);
+    loop {
+        tokio::select! {
+            frame = session.connection.read_frame() => session.handle_frame(&frame?).await?,
+            received = updates.recv_many(&mut batch, UPDATES_PER_FLUSH) => {
+                if received == 0 {
+                    return Err(ConnectionError::Removed);
+                }
+                for update in batch.drain(..) {
+                    session.handle_update(update).await?;
+                }
+            }
+            _ = keep_alive.tick() => session.keep_alive()?,
+        }
+        session.connection.flush().await?;
+    }
+}
+
+impl Session<'_> {
+    async fn handle_frame(&mut self, frame: &[u8]) -> Result<(), ConnectionError> {
+        if let Some(&SET_CREATIVE_SLOT) = frame.first() {
+            match creative_slot(&frame[1..]) {
+                Ok((slot, places)) => self.fill_slot(slot, places),
+                Err(error) => debug!(%error, "ignored a creative slot"),
+            }
+            return Ok(());
+        }
+        match decode(frame) {
+            Ok(packet) => self.handle_packet(packet).await,
+            // Every frame stands alone, and most kinds do not matter to us. Better to miss one than
+            // to disconnect a real client over a packet that azalea reads wrongly.
+            Err(error) => {
+                debug!(%error, "ignored a packet");
+                Ok(())
+            }
+        }
+    }
+
+    async fn handle_packet(
+        &mut self,
+        packet: ServerboundGamePacket,
+    ) -> Result<(), ConnectionError> {
+        match packet {
+            ServerboundGamePacket::MovePlayerPos(packet) => {
+                self.moved(Some(packet.pos), None, packet.flags.on_ground)
+                    .await
+            }
+            ServerboundGamePacket::MovePlayerPosRot(packet) => {
+                let look = Some(packet.look_direction);
+                self.moved(Some(packet.pos), look, packet.flags.on_ground)
+                    .await
+            }
+            ServerboundGamePacket::MovePlayerRot(packet) => {
+                let look = Some(packet.look_direction);
+                self.moved(None, look, packet.flags.on_ground).await
+            }
+            ServerboundGamePacket::MovePlayerStatusOnly(packet) => {
+                self.moved(None, None, packet.flags.on_ground).await
+            }
+            ServerboundGamePacket::AcceptTeleportation(packet) => {
+                if self.pending_teleport == Some(packet.id) {
+                    self.pending_teleport = None;
+                }
+                Ok(())
+            }
+            ServerboundGamePacket::ChunkBatchReceived(packet) => {
+                self.chunks.acknowledged(packet.desired_chunks_per_tick);
+                self.request_chunks().await
+            }
+            ServerboundGamePacket::ClientInformation(packet) => {
+                self.resize_view(packet.information.view_distance).await
+            }
+            ServerboundGamePacket::KeepAlive(packet) => {
+                if self.unanswered_keep_alive == Some(packet.id) {
+                    self.unanswered_keep_alive = None;
+                }
+                Ok(())
+            }
+            ServerboundGamePacket::PingRequest(packet) => self
+                .connection
+                .queue(ClientboundPongResponse { time: packet.time }),
+            ServerboundGamePacket::SetCarriedItem(packet) => {
+                if usize::from(packet.slot) < HOTBAR_SIZE {
+                    self.selected = packet.slot.into();
+                }
+                Ok(())
+            }
+            ServerboundGamePacket::PlayerAction(packet) => {
+                let breaks = packet.action == Action::StartDestroyBlock;
+                let change = breaks.then(|| (from_mc(packet.pos), BlockState::AIR));
+                self.change_block(change, packet.seq).await
+            }
+            ServerboundGamePacket::UseItemOn(packet) => {
+                let hit = packet.block_hit;
+                let target = neighbor(from_mc(hit.block_pos), hit.direction);
+                let item = match packet.hand {
+                    InteractionHand::MainHand => self.hotbar[self.selected],
+                    InteractionHand::OffHand => None,
+                };
+                let change = item.map(|state| (target, state));
+                self.change_block(change, packet.seq).await
+            }
+            ServerboundGamePacket::UseItem(packet) => self.change_block(None, packet.seq).await,
+            // Chat, inventory, animations and so on. This world has no use for them yet.
+            _ => Ok(()),
+        }
+    }
+
+    fn fill_slot(&mut self, slot: u16, places: Option<BlockState>) {
+        let slot = usize::from(slot.wrapping_sub(FIRST_HOTBAR_SLOT));
+        if let Some(slot) = self.hotbar.get_mut(slot) {
+            *slot = places;
+        }
+    }
+
+    async fn moved(
+        &mut self,
+        pos: Option<Vec3>,
+        look: Option<LookDirection>,
+        on_ground: bool,
+    ) -> Result<(), ConnectionError> {
+        if self.pending_teleport.is_some() {
+            return Ok(());
+        }
+        let pose = Pose {
+            pos: pos.map_or(self.pose.pos, |pos| DVec3::new(pos.x, pos.y, pos.z)),
+            yaw: look.map_or(self.pose.yaw, |look| look.y_rot()),
+            pitch: look.map_or(self.pose.pitch, |look| look.x_rot()),
+            on_ground,
+        };
+        if pose == self.pose {
+            return Ok(());
+        }
+        self.pose = pose;
+        self.world.send(self.id, PlayerEvent::Move(pose)).await?;
+        // The world will undo a move this large, so do not unload the chunks the player is in.
+        if pose.chunk().chebyshev(self.chunks.center()) > MAX_STEP_CHUNKS {
+            return Ok(());
+        }
+        self.follow_player().await
+    }
+
+    /// Moves the client's view to the chunk the player is in.
+    async fn follow_player(&mut self) -> Result<(), ConnectionError> {
+        let center = self.pose.chunk();
+        if center == self.chunks.center() {
+            return Ok(());
+        }
+        self.connection.queue(ClientboundSetChunkCacheCenter {
+            x: center.x,
+            z: center.z,
+        })?;
+        let dropped = self.chunks.recenter(center);
+        self.unload(dropped).await?;
+        self.request_chunks().await
+    }
+
+    async fn resize_view(&mut self, requested: u8) -> Result<(), ConnectionError> {
+        let view_distance = clamp_view(requested, self.max_view_distance);
+        self.connection.queue(ClientboundSetChunkCacheRadius {
+            radius: view_distance.into(),
+        })?;
+        let dropped = self.chunks.resize(view_distance);
+        self.unload(dropped).await?;
+        self.request_chunks().await
+    }
+
+    async fn unload(&mut self, chunks: Vec<ChunkPos>) -> Result<(), ConnectionError> {
+        for chunk in chunks {
+            self.world
+                .send(self.id, PlayerEvent::Unwatch(chunk))
+                .await?;
+            self.connection.queue(ClientboundForgetLevelChunk {
+                pos: McChunkPos::new(chunk.x, chunk.z),
+            })?;
+        }
+        Ok(())
+    }
+
+    async fn request_chunks(&mut self) -> Result<(), ConnectionError> {
+        for chunk in self.chunks.next_batch() {
+            self.world.send(self.id, PlayerEvent::Watch(chunk)).await?;
+        }
+        Ok(())
+    }
+
+    /// The client shows its own changes at once, and undoes those the world did not confirm by the
+    /// time its request is acknowledged.
+    async fn change_block(
+        &mut self,
+        change: Option<(BlockPos, BlockState)>,
+        sequence: u32,
+    ) -> Result<(), ConnectionError> {
+        let Some((pos, state)) = change else {
+            return self
+                .connection
+                .queue(ClientboundBlockChangedAck { seq: sequence });
+        };
+        let event = PlayerEvent::SetBlock {
+            pos,
+            state,
+            sequence,
+        };
+        Ok(self.world.send(self.id, event).await?)
+    }
+
+    async fn handle_update(&mut self, update: WorldUpdate) -> Result<(), ConnectionError> {
+        match update {
+            // Sent only once, and taken before this loop starts.
+            WorldUpdate::Joined { .. } => Ok(()),
+            WorldUpdate::Corrected(pose) => {
+                self.teleport(pose)?;
+                self.follow_player().await
+            }
+            WorldUpdate::Chunk(chunk) => self.send_chunk(&chunk),
+            WorldUpdate::BlockChanged { pos, state } => {
+                if !self.chunks.is_loaded(pos.chunk()) {
+                    return Ok(());
+                }
+                self.connection.queue(ClientboundBlockUpdate {
+                    pos: McBlockPos::new(pos.x, pos.y, pos.z),
+                    block_state: to_minecraft(state),
+                })
+            }
+            WorldUpdate::BlockRequestDone { sequence } => self
+                .connection
+                .queue(ClientboundBlockChangedAck { seq: sequence }),
+            WorldUpdate::PlayerAppeared { id, profile, pose } => self.show(id, profile, &pose),
+            WorldUpdate::PlayerMoved { id, pose } => {
+                self.connection.queue(ClientboundEntityPositionSync {
+                    id: id.0.into(),
+                    position: PositionPath::Linear(to_mc(pose.pos)),
+                    look_direction: LookDirection::new(pose.yaw, pose.pitch),
+                    y_head_rot: pose.yaw,
+                    on_ground: pose.on_ground,
+                })?;
+                self.turn_head(id, pose.yaw)
+            }
+            WorldUpdate::PlayerVanished { id, uuid } => {
+                self.connection.queue(ClientboundRemoveEntities {
+                    entity_ids: vec![id.0.into()],
+                })?;
+                self.connection.queue(ClientboundPlayerInfoRemove {
+                    profile_ids: vec![uuid],
+                })
+            }
+        }
+    }
+
+    fn teleport(&mut self, pose: Pose) -> Result<(), ConnectionError> {
+        self.pose = pose;
+        self.last_teleport += 1;
+        self.pending_teleport = Some(self.last_teleport);
+        self.connection.queue(ClientboundPlayerPosition {
+            id: self.last_teleport,
+            change: PositionMoveRotation {
+                pos: to_mc(pose.pos),
+                delta: Vec3::ZERO,
+                look_direction: LookDirection::new(pose.yaw, pose.pitch),
+            },
+            relative: RelativeMovements::all_absolute(),
+        })
+    }
+
+    fn send_chunk(&mut self, chunk: &ChunkSnapshot) -> Result<(), ConnectionError> {
+        let arrival = self.chunks.arrived(chunk.pos);
+        if arrival.starts_batch {
+            self.connection.queue(ClientboundChunkBatchStart)?;
+        }
+        if arrival.wanted {
+            let biome = registries::plains_id();
+            self.connection
+                .queue(chunk_encoding::encode(chunk, biome))?;
+        }
+        if let Some(batch_size) = arrival.finishes_batch {
+            self.connection
+                .queue(ClientboundChunkBatchFinished { batch_size })?;
+        }
+        Ok(())
+    }
+
+    fn show(&mut self, id: PlayerId, profile: Profile, pose: &Pose) -> Result<(), ConnectionError> {
+        let uuid = profile.uuid;
+        self.connection.queue(entry::list_player(profile))?;
+        self.connection.queue(ClientboundAddEntity {
+            id: id.0.into(),
+            uuid,
+            entity_type: EntityKind::Player,
+            position: to_mc(pose.pos),
+            movement: LpVec3::Zero,
+            x_rot: angle(pose.pitch),
+            y_rot: angle(pose.yaw),
+            y_head_rot: angle(pose.yaw),
+            data: 0,
+        })
+    }
+
+    fn turn_head(&mut self, id: PlayerId, yaw: f32) -> Result<(), ConnectionError> {
+        self.connection.queue(ClientboundRotateHead {
+            entity_id: id.0.into(),
+            y_head_rot: angle(yaw),
+        })
+    }
+
+    fn keep_alive(&mut self) -> Result<(), ConnectionError> {
+        if self.unanswered_keep_alive.is_some() {
+            return Err(ConnectionError::KeepAliveTimeout);
+        }
+        self.last_keep_alive += 1;
+        self.unanswered_keep_alive = Some(self.last_keep_alive);
+        self.connection
+            .queue::<ClientboundGamePacket>(ClientboundKeepAlive {
+                id: self.last_keep_alive,
+            })
+    }
+}
+
+/// Reads the slot and the block its new item places, and leaves the rest of the item.
+///
+/// Azalea 0.18.0 expects a length before the item's components that the game does not send.
+fn creative_slot(body: &[u8]) -> Result<(u16, Option<BlockState>), BufReadError> {
+    let (ctx, mut body) = (registries::context(), Cursor::new(body));
+    let slot = u16::azalea_read(ctx, &mut body)?;
+    let count = i32::azalea_read_var(ctx, &mut body)?;
+    if count <= 0 {
+        return Ok((slot, None));
+    }
+    Ok((slot, placed_by(ItemKind::azalea_read(ctx, &mut body)?)))
+}
+
+fn clamp_view(requested: u8, max: u8) -> u8 {
+    requested.min(max).max(MIN_VIEW_DISTANCE)
+}
+
+fn to_mc(pos: DVec3) -> Vec3 {
+    Vec3::new(pos.x, pos.y, pos.z)
+}
+
+fn from_mc(pos: McBlockPos) -> BlockPos {
+    BlockPos::new(pos.x, pos.y, pos.z)
+}
+
+fn neighbor(pos: BlockPos, face: Direction) -> BlockPos {
+    let BlockPos { x, y, z } = pos;
+    match face {
+        Direction::Down => BlockPos::new(x, y.saturating_sub(1), z),
+        Direction::Up => BlockPos::new(x, y.saturating_add(1), z),
+        Direction::North => BlockPos::new(x, y, z.saturating_sub(1)),
+        Direction::South => BlockPos::new(x, y, z.saturating_add(1)),
+        Direction::West => BlockPos::new(x.saturating_sub(1), y, z),
+        Direction::East => BlockPos::new(x.saturating_add(1), y, z),
+    }
+}
+
+/// Entity packets give angles in 256ths of a turn.
+fn angle(degrees: f32) -> i8 {
+    (degrees.rem_euclid(360.0) * 256.0 / 360.0) as u8 as i8
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reads_creative_slots_written_by_the_game() {
+        // Encoded by the official 26.4.1 classes, the last with a custom name.
+        for (bytes, places) in [
+            (
+                &[0x00, 0x24, 0x01, 0x01, 0x00, 0x00][..],
+                Some(BlockState::STONE),
+            ),
+            (
+                &[0x00, 0x24, 0x40, 0xaf, 0x01, 0x00, 0x00],
+                Some(BlockState::OAK_LOG),
+            ),
+            (&[0x00, 0x24, 0x00], None),
+            (
+                &[
+                    0x00, 0x24, 0x01, 0x01, 0x01, 0x00, 0x06, 0x05, 0x08, 0x00, 0x02, 0x68, 0x69,
+                ],
+                Some(BlockState::STONE),
+            ),
+        ] {
+            assert_eq!(creative_slot(bytes).unwrap(), (36, places));
+        }
+        assert!(creative_slot(&[0x00, 0x24, 0x01]).is_err());
+    }
+
+    #[test]
+    fn angles_wrap_around() {
+        for (degrees, expected) in [
+            (0.0, 0),
+            (90.0, 64),
+            (-90.0, -64),
+            (450.0, 64),
+            (180.0, -128),
+        ] {
+            assert_eq!(angle(degrees), expected, "{degrees}");
+        }
+    }
+}
