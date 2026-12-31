@@ -214,7 +214,7 @@ impl Partition {
             r is Some <==> id < self.count(),
             r matches Some(rect) ==> {
                 &&& rect == self.area(id as int)
-                &&& 0 <= rect.x0 < rect.x1 <= self.world()
+                &&& 0 <= rect.x0 < rect.x1 <= self.world() <= i32::MAX
                 &&& 0 <= rect.z0 < rect.z1 <= self.world()
             },
     {
@@ -240,6 +240,7 @@ impl Partition {
                 }
             },
         };
+        assert((row as int, col as int) == self.cell(id as int));
         let (x0, x1) = match self.pattern {
             Pattern::Brick { offset } if row % 2 == 1 => (
                 if col == 0 { 0 } else { offset + (col - 1) * s },
@@ -247,9 +248,7 @@ impl Partition {
             ),
             _ => (col * s, (col + 1) * s),
         };
-        let rect = Rect { x0, z0: row * s, x1, z1: (row + 1) * s };
-        assert((row as int, col as int) == self.cell(id as int));
-        Some(rect)
+        Some(Rect { x0, z0: row * s, x1, z1: (row + 1) * s })
     }
 
     fn first_in_row(pattern: Pattern, per_row: i32, row: i32) -> (start: i32)

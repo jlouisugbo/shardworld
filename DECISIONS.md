@@ -76,3 +76,11 @@ Env-gated test flags (from `docs/projects/00-INDEX.md`): `SW_PROCESS_TESTS=1`, `
 - [V1] `sw-verified` holds integer logic only, and functions called from other crates have no `requires` — unverified callers could break one unnoticed.
 - [V1] `Layout::new` returns `Result` and `Layout::rect` panics on an unknown shard — it used to accept sizes that do not tile the world and return meaningless rectangles.
 - [V1] The `vstd` version is pinned to the Verus release in `docs/dev-setup.md`; upgrade both together.
+- [V4] Handoff positions are `i64` counts of 1/256 block, rounded down - every limit is a whole number of units, so rounding down never changes a `<` or `>=` test; `hysteresis_blocks` that is not a multiple of 1/256 is an error.
+- [V4] The conversion from `f64` lives in sw-core and is unproved - Verus has little float support; a proptest compares it with the P5-T5 rules on floats.
+- [V4] A root over no shard gives `OutsideWorld`, not `Stay` - the spec does not say what to do, and a teleport caller must be able to tell.
+- [V4] A transfer that overrides the cooldown is reported as `forced`; the cooldown reads the root's own `last_transfer` - P5-T5 step 4 as written.
+- [V4] `detach` and `receive` need strictly ascending ids and change everything or nothing - the wire format is already ascending, and it rules out repeated ids without a set.
+- [V4] At-most-once delivery is assumed of the links (`seq` check), not proved - `receive` refuses a duplicate only while the shard still owns the entity.
+- [V4] Global freshness of spawned ids is assumed - player ids come from the gateway, so a shard cannot check them.
+- [V4] `detach` trusts the caller's member list - group links live in the payload, which the proofs keep opaque.

@@ -2,6 +2,7 @@
 
 mod config;
 mod coords;
+mod handoff;
 mod ids;
 mod layout;
 mod lookup;
@@ -16,6 +17,7 @@ pub use config::{
 pub use coords::{
     BlockPos, CHUNK_SIZE, ChunkPos, ChunkRect, LocalBlockPos, RegionPos, SECTION_HEIGHT,
 };
+pub use handoff::{HandoffDecision, HandoffError, HandoffRoot, HandoffRules};
 pub use ids::{ENTITY_COUNTER_BITS, EntityId, MAX_SHARDS, ShardId, Tick};
 pub use layout::{Layout, LayoutError, LayoutKind};
 pub use lookup::{LookupMap, LookupSet};

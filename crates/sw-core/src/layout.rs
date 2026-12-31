@@ -29,7 +29,7 @@ pub struct Layout {
     kind: LayoutKind,
     world_chunks: i32,
     grid: i32,
-    partition: Partition,
+    pub(crate) partition: Partition,
     neighbors: Vec<Vec<ShardId>>,
 }
 
