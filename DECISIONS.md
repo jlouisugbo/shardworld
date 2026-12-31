@@ -76,3 +76,18 @@ Env-gated test flags (from `docs/projects/00-INDEX.md`): `SW_PROCESS_TESTS=1`, `
 - [V1] `sw-verified` holds integer logic only, and functions called from other crates have no `requires` — unverified callers could break one unnoticed.
 - [V1] `Layout::new` returns `Result` and `Layout::rect` panics on an unknown shard — it used to accept sizes that do not tile the world and return meaningless rectangles.
 - [V1] The `vstd` version is pinned to the Verus release in `docs/dev-setup.md`; upgrade both together.
+
+## Join from Minecraft
+
+- [J1] `minecraft/` is its own Cargo workspace on a pinned nightly - azalea does not build on stable, and the main workspace stays on stable.
+- [J1] Use azalea's packets but our own framing - azalea buffers whatever length a client announces, and network input is untrusted.
+- [J1] Refuse to listen on addresses that are not loopback, private or Tailscale - accounts are not checked.
+- [J1] Refuse clients without the vanilla 26.4.1 data pack - azalea's copy of the registry contents loses data (the overworld's sky, for example), while the names and their order match the official data.
+- [J1] Read the creative slot packet ourselves - azalea 0.18.0 expects a length that the game does not send.
+- [J1] Drop unreadable packets while playing instead of disconnecting - frames stand alone, and azalea can misread packets we do not need. Unreadable packets before that end the connection.
+- [J1] One task owns the world and talks to connections over bounded channels; a player whose channel is full is removed - a slow client must not hold up the world or grow a queue.
+- [J1] The world validates moves (at most 10 blocks per packet and `limits.max_entity_speed` over a second) and block reach; connections only forward - in J3 the shard that owns a player decides.
+- [J1] Creative mode with noon fixed - no survival systems needed.
+- [J1] Generate flat chunks on demand and keep only changed ones - the full 288 x 288 chunks would take gigabytes.
+- [J1] Compute sky light per column - exact for the flat world, too dark under overhangs; real light propagation can come with real terrain.
+- [J1] No compression - the server is for loopback and private networks, and it can be added in `Connection` alone.

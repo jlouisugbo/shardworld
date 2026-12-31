@@ -1,0 +1,58 @@
+[workspace]
+resolver = "3"
+
+[package]
+name = "sw-minecraft"
+version = "0.1.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+publish = false
+
+[dependencies]
+sw-core = { path = "../crates/sw-core" }
+sw-world = { path = "../crates/sw-world" }
+azalea-auth = { version = "=0.18.0", default-features = false }
+azalea-block = { version = "=0.18.0", default-features = false }
+azalea-buf = { version = "=0.18.0", default-features = false }
+azalea-chat = { version = "=0.18.0", default-features = false }
+azalea-codec = { version = "=0.18.0", default-features = false, features = ["serde_json"] }
+azalea-core = { version = "=0.18.0", default-features = false }
+azalea-crypto = { version = "=0.18.0", default-features = false }
+azalea-entity = { version = "=0.18.0", default-features = false }
+azalea-protocol = { version = "=0.18.0", default-features = false }
+azalea-registry = { version = "=0.18.0", default-features = false }
+anyhow = "1"
+bytes = "1"
+clap = { version = "4", features = ["derive"] }
+indexmap = "2"
+serde_json = "1"
+thiserror = "2"
+tokio = { version = "1", features = ["io-util", "macros", "net", "rt-multi-thread", "signal", "sync", "time"] }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+uuid = { version = "1", features = ["v4"] }
+
+[dev-dependencies]
+azalea = { version = "=0.18.0", default-features = false, features = ["packet-event"] }
+
+[profile.dev.package."*"]
+opt-level = 1
+
+[lints.rust]
+unsafe_code = "forbid"
+unused_must_use = "deny"
+
+[lints.clippy]
+cloned_instead_of_copied = "warn"
+explicit_iter_loop = "warn"
+implicit_clone = "warn"
+manual_let_else = "warn"
+needless_pass_by_value = "warn"
+redundant_closure_for_method_calls = "warn"
+semicolon_if_nothing_returned = "warn"
+uninlined_format_args = "warn"
+unnested_or_patterns = "warn"
+wildcard_imports = "warn"
+match_wildcard_for_single_variants = "warn"
+unreadable_literal = "warn"
+dbg_macro = "warn"
