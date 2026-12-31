@@ -4,11 +4,11 @@ use crate::config::WeatherConfig;
 use crate::{WeatherLattice, WeatherModel};
 
 fn tiny_layout() -> Layout {
-    Layout::new(LayoutKind::Grid, 96, 32, 3, 3, 0)
+    Layout::new(LayoutKind::Grid, 96, 32, 3, 3, 0).unwrap()
 }
 
 fn default_layout() -> Layout {
-    Layout::new(LayoutKind::Grid, 288, 96, 3, 3, 0)
+    Layout::new(LayoutKind::Grid, 288, 96, 3, 3, 0).unwrap()
 }
 
 fn test_config() -> WeatherConfig {

@@ -1,6 +1,7 @@
 [workspace]
 resolver = "3"
 members = [
+    "crates/sw-verified",
     "crates/sw-core",
     "crates/sw-world",
     "crates/sw-rules",
@@ -25,6 +26,7 @@ license = "MIT OR Apache-2.0"
 publish = false
 
 [workspace.dependencies]
+sw-verified = { path = "crates/sw-verified" }
 sw-core = { path = "crates/sw-core" }
 sw-world = { path = "crates/sw-world" }
 sw-rules = { path = "crates/sw-rules" }
@@ -49,11 +51,12 @@ xxhash-rust = { version = "0.8", features = ["xxh3"] }
 serde_json = "1"
 bincode = { version = "2", features = ["serde"] }
 crossbeam-channel = "0.5"
+vstd = "=0.0.0-2026-12-27-0304"
 
 [workspace.lints.rust]
 unsafe_code = "forbid"
 unused_must_use = "deny"
-unexpected_cfgs = "warn"
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(verus_only)'] }
 
 [workspace.lints.clippy]
 disallowed_methods = "deny"

@@ -69,3 +69,10 @@ Env-gated test flags (from `docs/projects/00-INDEX.md`): `SW_PROCESS_TESTS=1`, `
 - [P11-T1] OpenSimplex2 hand-ported from the CC0 reference (`OpenSimplex2.java` / `rust/fast.rs`) with f64 API and i64 wrapping arithmetic.
 - [P11-T1] Wind is a closed-form sum of sinusoids so W(t) is O(1) for any tick; libm cross-platform equality not required in v1.
 - [P11-T1] Lattice points are global (multiples of `lattice_spacing_blocks`), so shards agree bit for bit.
+
+## Verified core (Verus)
+
+- [V1] Logic worth proving lives in `sw-verified` and is proved with Verus — it checks real Rust that the workspace can call; the Rattle rewrite was dropped because verified Rattle code cannot be linked into Rust.
+- [V1] `sw-verified` holds integer logic only, and functions called from other crates have no `requires` — unverified callers could break one unnoticed.
+- [V1] `Layout::new` returns `Result` and `Layout::rect` panics on an unknown shard — it used to accept sizes that do not tile the world and return meaningless rectangles.
+- [V1] The `vstd` version is pinned to the Verus release in `docs/dev-setup.md`; upgrade both together.

@@ -9,7 +9,7 @@ use thiserror::Error;
 
 use crate::coords::CHUNK_SIZE;
 use crate::ids::MAX_SHARDS;
-use crate::layout::{Layout, LayoutKind};
+use crate::layout::{Layout, LayoutError, LayoutKind};
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -337,6 +337,8 @@ pub enum ConfigError {
     BrickOffsetZero,
     #[error("too many shards: {count} > {max}")]
     TooManyShards { count: u32, max: u32 },
+    #[error(transparent)]
+    Layout(#[from] LayoutError),
 }
 
 impl Config {
@@ -713,7 +715,7 @@ fn validate_config(cfg: Config) -> Result<ValidatedConfig, ConfigError> {
         cfg.shard.grid_w,
         cfg.shard.grid_h,
         brick_offset_chunks,
-    );
+    )?;
 
     Ok(ValidatedConfig {
         cfg,

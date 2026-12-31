@@ -172,3 +172,15 @@ Optional jobs **`env-gated-toxiproxy`** and **`env-gated-postgres`**:
 - Not required checks; a skip does not fail the workflow.
 
 Manual run: Actions → CI → Run workflow → enable the optional jobs.
+
+## Verus (proofs in `sw-verified`)
+
+Normal builds and tests don't need Verus. To check the proofs, install release `0.2026.12.27.fb52791`
+from <https://github.com/verus-lang/verus/releases> and the toolchain it uses:
+
+```sh
+rustup toolchain install 1.100.1 --profile minimal
+VERUS=/path/to/verus ./scripts/verify.sh
+```
+
+`scripts/ci.sh` also checks the proofs when `VERUS` is set or `verus` is on `PATH`.

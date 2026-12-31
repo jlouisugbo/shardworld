@@ -42,6 +42,21 @@ jobs:
       - run: cargo clippy --workspace --all-targets -- -D warnings
       - run: ./scripts/lint-probe.sh
 
+  verify:
+    runs-on: ubuntu-latest
+    env:
+      VERUS_RELEASE: 0.2026.12.27.fb52791
+      VERUS_TOOLCHAIN: 1.100.1
+      VERUS_SHA256: 5ba9497f2f90cf652b3aced4b5cb259cac6345b69f47c4c704c6a8702e78ac75
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup toolchain install "$VERUS_TOOLCHAIN" --profile minimal
+      - run: |
+          curl -fsSL -o "$RUNNER_TEMP/verus.zip" "https://github.com/verus-lang/verus/releases/download/release%2F${VERUS_RELEASE}/verus-${VERUS_RELEASE}-x86-linux.zip"
+          echo "${VERUS_SHA256}  $RUNNER_TEMP/verus.zip" | sha256sum -c -
+          unzip -q "$RUNNER_TEMP/verus.zip" -d "$RUNNER_TEMP"
+      - run: VERUS="$RUNNER_TEMP/verus-x86-linux/verus" ./scripts/verify.sh
+
   test:
     runs-on: ubuntu-latest
     strategy:

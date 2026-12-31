@@ -1,10 +1,11 @@
 use std::fmt;
 
 use serde::{Deserialize, Serialize};
+use sw_verified::coords::{chunk_of, local_of};
 
 use crate::morton::MortonKey;
 
-pub const CHUNK_SIZE: i32 = 16;
+pub use sw_verified::coords::CHUNK_SIZE;
 pub const SECTION_HEIGHT: i32 = 16;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
@@ -29,16 +30,16 @@ impl BlockPos {
 
     pub fn chunk(self) -> ChunkPos {
         ChunkPos {
-            x: self.x.div_euclid(CHUNK_SIZE),
-            z: self.z.div_euclid(CHUNK_SIZE),
+            x: chunk_of(self.x),
+            z: chunk_of(self.z),
         }
     }
 
     pub fn local(self) -> LocalBlockPos {
         LocalBlockPos {
-            x: self.x.rem_euclid(CHUNK_SIZE) as u8,
+            x: local_of(self.x),
             y: self.y,
-            z: self.z.rem_euclid(CHUNK_SIZE) as u8,
+            z: local_of(self.z),
         }
     }
 
@@ -71,8 +72,8 @@ impl ChunkPos {
 
     pub fn containing(x: f64, z: f64) -> Self {
         Self {
-            x: (x.floor() as i32).div_euclid(CHUNK_SIZE),
-            z: (z.floor() as i32).div_euclid(CHUNK_SIZE),
+            x: chunk_of(x.floor() as i32),
+            z: chunk_of(z.floor() as i32),
         }
     }
 

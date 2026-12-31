@@ -566,7 +566,7 @@ fn mean_rtt_by_class(
 #[test]
 fn ping_pong_all_links() {
     let _timing = emulator_test_lock();
-    let layout = Layout::new(LayoutKind::Grid, 288, 96, 3, 3, 0);
+    let layout = Layout::new(LayoutKind::Grid, 288, 96, 3, 3, 0).unwrap();
     let topo = topology(&layout, 1);
     assert_eq!(shard_neighbor_link_count(&layout), 20);
     assert_eq!(shard_coordinator_link_count(&layout), 9);

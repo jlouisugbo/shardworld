@@ -14,6 +14,7 @@ tempfile.workspace = true
 workspace = true
 
 [dependencies]
+sw-verified.workspace = true
 serde.workspace = true
 toml.workspace = true
 thiserror.workspace = true

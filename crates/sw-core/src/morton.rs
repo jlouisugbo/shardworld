@@ -1,23 +1,19 @@
 use serde::{Deserialize, Serialize};
+use sw_verified::morton;
 
 use crate::coords::ChunkPos;
-
-const BIAS: u32 = 0x8000_0000;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub struct MortonKey(pub u64);
 
 impl MortonKey {
     pub fn encode(pos: ChunkPos) -> Self {
-        let x = (pos.x as u32) ^ BIAS;
-        let z = (pos.z as u32) ^ BIAS;
-        Self(spread_bits(x) | (spread_bits(z) << 1))
+        Self(morton::encode(pos.x, pos.z))
     }
 
     pub fn decode(self) -> ChunkPos {
-        let x = unspread_bits(self.0) ^ BIAS;
-        let z = unspread_bits(self.0 >> 1) ^ BIAS;
-        ChunkPos::new(x as i32, z as i32)
+        let (x, z) = morton::decode(self.0);
+        ChunkPos::new(x, z)
     }
 
     pub fn to_bytes(self) -> [u8; 8] {
@@ -27,27 +23,6 @@ impl MortonKey {
     pub fn from_bytes(bytes: [u8; 8]) -> Self {
         Self(u64::from_be_bytes(bytes))
     }
-}
-
-fn spread_bits(v: u32) -> u64 {
-    let mut x = v as u64;
-    x = (x | (x << 16)) & 0x0000_FFFF_0000_FFFF;
-    x = (x | (x << 8)) & 0x00FF_00FF_00FF_00FF;
-    x = (x | (x << 4)) & 0x0F0F_0F0F_0F0F_0F0F;
-    x = (x | (x << 2)) & 0x3333_3333_3333_3333;
-    x = (x | (x << 1)) & 0x5555_5555_5555_5555;
-    x
-}
-
-fn unspread_bits(v: u64) -> u32 {
-    let mut x = v;
-    x &= 0x5555_5555_5555_5555;
-    x = (x | (x >> 1)) & 0x3333_3333_3333_3333;
-    x = (x | (x >> 2)) & 0x0F0F_0F0F_0F0F_0F0F;
-    x = (x | (x >> 4)) & 0x00FF_00FF_00FF_00FF;
-    x = (x | (x >> 8)) & 0x0000_FFFF_0000_FFFF;
-    x = (x | (x >> 16)) & 0x0000_0000_FFFF_FFFF;
-    x as u32
 }
 
 #[cfg(test)]
