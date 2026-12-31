@@ -18,6 +18,7 @@ sw-world.workspace = true
 sw-rules.workspace = true
 sw-verified.workspace = true
 thiserror.workspace = true
+rayon.workspace = true
 
 [dev-dependencies]
 criterion.workspace = true
@@ -25,4 +26,8 @@ proptest.workspace = true
 
 [[bench]]
 name = "build"
+harness = false
+
+[[bench]]
+name = "tick"
 harness = false

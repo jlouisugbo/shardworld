@@ -2,6 +2,7 @@ use std::fmt;
 
 use serde::{Deserialize, Serialize};
 use sw_verified::coords::{chunk_of, local_of};
+use sw_verified::islands::Pos;
 
 use crate::morton::MortonKey;
 
@@ -63,6 +64,18 @@ pub struct LocalBlockPos {
 pub struct ChunkPos {
     pub x: i32,
     pub z: i32,
+}
+
+impl From<ChunkPos> for Pos {
+    fn from(c: ChunkPos) -> Self {
+        Self { x: c.x, z: c.z }
+    }
+}
+
+impl From<Pos> for ChunkPos {
+    fn from(p: Pos) -> Self {
+        Self { x: p.x, z: p.z }
+    }
 }
 
 impl ChunkPos {

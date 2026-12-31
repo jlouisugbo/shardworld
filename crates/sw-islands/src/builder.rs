@@ -64,8 +64,8 @@ pub fn build_islands(
     out.schedule.clear();
     // Reversed, so that each island gets back the buffers it had last time.
     scratch.spare.extend(out.islands.drain(..).rev());
-    refill(&mut scratch.active, active.iter().copied().map(to_pos));
-    refill(&mut scratch.loaded, loaded.into_iter().map(to_pos));
+    refill(&mut scratch.active, active.iter().copied().map(Pos::from));
+    refill(&mut scratch.loaded, loaded.into_iter().map(Pos::from));
 
     islands::build(
         &scratch.active,
@@ -91,10 +91,13 @@ pub fn build_islands(
     for (number, (active, footprint)) in (0..).zip(active.iter().zip(footprint)) {
         let mut island = scratch.spare.pop().unwrap_or_default();
         island.number = number;
-        refill(&mut island.active, active.iter().copied().map(to_chunk));
+        refill(
+            &mut island.active,
+            active.iter().copied().map(ChunkPos::from),
+        );
         refill(
             &mut island.footprint,
-            footprint.iter().copied().map(to_chunk),
+            footprint.iter().copied().map(ChunkPos::from),
         );
         island.weight = island
             .active
@@ -112,12 +115,4 @@ pub fn build_islands(
 fn refill<T>(buffer: &mut Vec<T>, items: impl Iterator<Item = T>) {
     buffer.clear();
     buffer.extend(items);
-}
-
-fn to_pos(c: ChunkPos) -> Pos {
-    Pos { x: c.x, z: c.z }
-}
-
-fn to_chunk(p: Pos) -> ChunkPos {
-    ChunkPos::new(p.x, p.z)
 }

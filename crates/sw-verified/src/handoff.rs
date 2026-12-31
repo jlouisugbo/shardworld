@@ -17,9 +17,13 @@
 
 use std::collections::BTreeMap;
 
+#[cfg(verus_only)]
+use vstd::laws_cmp::obeys_cmp;
 use vstd::prelude::*;
 #[cfg(verus_only)]
-use vstd::std_specs::btree::btree_map_inv;
+use vstd::std_specs::btree::{btree_map_inv, increasing_seq};
+#[cfg(verus_only)]
+use vstd::std_specs::{cmp::OrdSpec, iter::IteratorSpec};
 
 use crate::coords::CHUNK_SIZE;
 use crate::layout::Partition;
@@ -382,6 +386,36 @@ impl<T> Owned<T> {
             use_type_invariant(self);
         }
         self.entities.get(&id)
+    }
+
+    /// The owned ids, ascending.
+    pub fn ids(&self) -> (ids: Vec<u64>)
+        ensures
+            ascending(ids@),
+            forall|id: u64| #[trigger] ids@.contains(id) <==> self@.contains_key(id),
+    {
+        proof {
+            use_type_invariant(self);
+        }
+        let mut ids = Vec::with_capacity(self.entities.len());
+        let keys = self.entities.keys();
+        let ghost all = keys.remaining();
+        for id in it: keys
+            invariant
+                it.seq() == all,
+                ids@ == all.unref().take(it.index@),
+        {
+            ids.push(*id);
+            assert(ids@ =~= all.unref().take(it.index@ + 1));
+        }
+        assert(ids@ =~= all.unref());
+        assert forall|i: int, j: int| 0 <= i < j < ids.len() implies ids[i] < ids[j] by {
+            assert(increasing_seq(all) && obeys_cmp::<&u64>());
+            // Spelled out, because `all[i].cmp_spec(..)` would compare `u64`, not `&u64`.
+            assert(OrdSpec::cmp_spec(&all[i], &all[j]) is Less);
+            assert(*all[i] == ids[i] && *all[j] == ids[j]);
+        }
+        ids
     }
 
     /// Moves the map out so it can be changed: Verus does not allow a mutable borrow of a field
