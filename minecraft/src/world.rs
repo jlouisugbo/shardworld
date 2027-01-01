@@ -49,6 +49,10 @@ impl WorldHandle {
             .map_err(|_| WorldStopped)
     }
 
+    pub fn tick_length(&self) -> Duration {
+        self.tick_length
+    }
+
     /// How many messages a player gets within `time`, at most.
     pub fn ticks_in(&self, time: Duration) -> usize {
         time.div_duration_f64(self.tick_length).ceil() as usize

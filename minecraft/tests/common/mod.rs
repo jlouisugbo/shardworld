@@ -2,14 +2,21 @@
 
 pub mod bot;
 
+use std::io::Cursor;
 use std::net::SocketAddr;
 use std::time::Duration;
 
+use azalea_buf::Ctx;
+use azalea_protocol::packets::Packet;
+use azalea_protocol::packets::game::{ClientboundGamePacket, ServerboundGamePacket};
+use azalea_protocol::read::deserialize_packet;
+use azalea_protocol::write::serialize_packet;
+use azalea_registry::holder::default::VANILLA_SYNCHRONIZED_REGISTRIES;
 use sw_core::Config;
 use sw_minecraft::config::ServerConfig;
 use sw_minecraft::net::Server;
 use sw_minecraft::world::World;
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
 use tokio::sync::oneshot;
 use tokio::task::JoinHandle;
@@ -89,7 +96,21 @@ pub fn handshake(next: u8) -> Vec<u8> {
     packet
 }
 
-pub async fn read_frame(stream: &mut TcpStream) -> Vec<u8> {
+fn context() -> Ctx<'static> {
+    Ctx::from(&*VANILLA_SYNCHRONIZED_REGISTRIES)
+}
+
+pub fn put(out: &mut Vec<u8>, packet: impl Packet<ServerboundGamePacket>) {
+    let body = serialize_packet(context(), &packet.into_variant()).unwrap();
+    out.push(body.len() as u8);
+    out.extend(body);
+}
+
+pub fn decode(frame: &[u8]) -> ClientboundGamePacket {
+    deserialize_packet(context(), &mut Cursor::new(frame)).unwrap()
+}
+
+pub async fn read_frame(stream: &mut (impl AsyncRead + Unpin)) -> Vec<u8> {
     let read = async {
         let (mut length, mut shift) = (0, 0);
         loop {

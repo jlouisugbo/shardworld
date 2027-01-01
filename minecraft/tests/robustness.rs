@@ -3,16 +3,14 @@
 mod common;
 
 use std::collections::BTreeSet;
-use std::io::Cursor;
 use std::time::Duration;
 
 use azalea::prelude::*;
-use azalea_buf::Ctx;
 use azalea_core::direction::Direction;
 use azalea_core::position::{BlockPos, Vec3};
 use azalea_protocol::common::movements::MoveFlags;
-use azalea_protocol::packets::Packet;
 use azalea_protocol::packets::common::s_keep_alive::ServerboundKeepAlive;
+use azalea_protocol::packets::game::ClientboundGamePacket;
 use azalea_protocol::packets::game::s_accept_teleportation::ServerboundAcceptTeleportation;
 use azalea_protocol::packets::game::s_chunk_batch_received::ServerboundChunkBatchReceived;
 use azalea_protocol::packets::game::s_interact::InteractionHand;
@@ -22,14 +20,11 @@ use azalea_protocol::packets::game::s_set_creative_mode_slot::{
     ServerboundSetCreativeModeSlot, UntrustedItemStack,
 };
 use azalea_protocol::packets::game::s_use_item_on::{BlockHit, ServerboundUseItemOn};
-use azalea_protocol::packets::game::{ClientboundGamePacket, ServerboundGamePacket};
-use azalea_protocol::read::deserialize_packet;
-use azalea_protocol::write::serialize_packet;
-use azalea_registry::holder::default::VANILLA_SYNCHRONIZED_REGISTRIES;
-
 use azalea_registry::item::ItemStackData;
 use common::bot::Bot;
-use common::{TestServer, handshake, join_by_hand, login_start, read_frame, test_config};
+use common::{
+    TestServer, decode, handshake, join_by_hand, login_start, put, read_frame, test_config,
+};
 use sw_minecraft::config::ServerConfig;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
@@ -119,16 +114,6 @@ async fn stalled_logins_are_cut_off_and_free_their_slot() {
     server.stop().await;
 }
 
-fn context() -> Ctx<'static> {
-    Ctx::from(&*VANILLA_SYNCHRONIZED_REGISTRIES)
-}
-
-fn put(out: &mut Vec<u8>, packet: impl Packet<ServerboundGamePacket>) {
-    let body = serialize_packet(context(), &packet.into_variant()).unwrap();
-    out.push(body.len() as u8);
-    out.extend(body);
-}
-
 /// The client claims to run far away, each step small enough, and only then says that it is ready for
 /// more chunks.
 #[tokio::test(flavor = "multi_thread")]
@@ -145,7 +130,7 @@ async fn claiming_to_be_far_away_gives_chunks_around_the_real_place_only() {
         while corrections < 2 || !in_view(at).all(|chunk| loaded.contains(&chunk)) {
             let frame = read_frame(&mut stream).await;
             let mut answer = Vec::new();
-            match deserialize_packet(context(), &mut Cursor::new(&frame[..])).unwrap() {
+            match decode(&frame) {
                 ClientboundGamePacket::PlayerPosition(packet) => {
                     corrections += 1;
                     at = packet.change.pos;

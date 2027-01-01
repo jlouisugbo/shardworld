@@ -1,5 +1,6 @@
 //! The Minecraft side: sockets, login, and one task per connected player.
 
+mod chunk_cache;
 mod chunk_encoding;
 mod chunk_stream;
 mod connection;

@@ -1,4 +1,8 @@
 //! Decides which chunks a client should have, and paces sending them.
+//!
+//! The pace is the official server's: as many chunks per tick as the client last asked for, without
+//! waiting for it to acknowledge each batch. Waiting would make the pace depend on the distance to
+//! the client, and a fast player would outrun their chunks.
 
 use std::collections::BTreeSet;
 
@@ -6,8 +10,11 @@ use sw_core::{ChunkPos, ChunkRect};
 use sw_shard::view_radius;
 
 /// The official server's guess until the client reports what it can handle.
-const FIRST_BATCH: usize = 9;
-const MAX_BATCH: usize = 64;
+const FIRST_RATE: f32 = 9.0;
+const MIN_RATE: f32 = 0.01;
+const MAX_RATE: f32 = 64.0;
+/// How many batches may be on their way, once the client has acknowledged one.
+const MAX_UNACKNOWLEDGED: usize = 10;
 
 #[derive(Debug)]
 pub struct ChunkStream {
@@ -16,28 +23,14 @@ pub struct ChunkStream {
     /// Chunks asked of the world and still in range, whether or not they have arrived.
     watched: BTreeSet<ChunkPos>,
     loaded: BTreeSet<ChunkPos>,
-    batch_size: usize,
-    batch: Batch,
-}
-
-#[derive(Debug, PartialEq, Eq)]
-enum Batch {
-    /// The client is ready for more.
-    Idle,
-    /// Waiting for chunks from the world. The client has been sent `sent` so far.
-    Filling { missing: usize, sent: u32 },
-    /// Waiting for the client to say it has processed the last batch.
-    Unacknowledged,
-}
-
-/// What to send the client for a chunk that arrived from the world.
-#[derive(Debug, PartialEq, Eq)]
-pub struct Arrival {
-    /// The client needs this chunk. False if it moved out of range in the meantime.
-    pub wanted: bool,
-    pub starts_batch: bool,
-    /// The size of the batch, if this completes it.
-    pub finishes_batch: Option<u32>,
+    /// Chunks per tick.
+    rate: f32,
+    /// How many chunks may be asked for now. Carries fractions over to the next tick.
+    quota: f32,
+    /// Requests that the world has not answered.
+    unanswered: usize,
+    unacknowledged: usize,
+    max_unacknowledged: usize,
 }
 
 impl ChunkStream {
@@ -47,8 +40,11 @@ impl ChunkStream {
             radius: view_radius(view_distance),
             watched: BTreeSet::new(),
             loaded: BTreeSet::new(),
-            batch_size: FIRST_BATCH,
-            batch: Batch::Idle,
+            rate: FIRST_RATE,
+            quota: 0.0,
+            unanswered: 0,
+            unacknowledged: 0,
+            max_unacknowledged: 1,
         }
     }
 
@@ -87,13 +83,19 @@ impl ChunkStream {
         dropped
     }
 
-    /// The next chunks to ask the world for, nearest first. Empty while a batch is in progress.
-    pub fn next_batch(&mut self) -> Vec<ChunkPos> {
-        if self.batch != Batch::Idle {
+    /// The next chunks to ask the world for, nearest first. To be called once per tick.
+    pub fn next_requests(&mut self) -> Vec<ChunkPos> {
+        // The world answers within a tick or two. If it does not, more requests would not help it.
+        if self.unacknowledged >= self.max_unacknowledged || self.unanswered as f32 > self.rate {
             return Vec::new();
         }
-        let mut chunks: Vec<ChunkPos> = self
-            .view()
+        // Room for one chunk more than the rate, so that fractions are not lost.
+        self.quota = (self.quota + self.rate).min(self.rate + 1.0);
+        let view = self.view();
+        if self.watched.len() as i32 == view.width() * view.height() {
+            return Vec::new();
+        }
+        let mut chunks: Vec<ChunkPos> = view
             .iter()
             .filter(|chunk| !self.watched.contains(chunk))
             .collect();
@@ -101,59 +103,46 @@ impl ChunkStream {
             let (dx, dz) = (chunk.x - self.center.x, chunk.z - self.center.z);
             dx * dx + dz * dz
         });
-        chunks.truncate(self.batch_size);
-        if !chunks.is_empty() {
-            self.batch = Batch::Filling {
-                missing: chunks.len(),
-                sent: 0,
-            };
-            self.watched.extend(&chunks);
-        }
+        chunks.truncate(self.quota as usize);
+        self.quota -= chunks.len() as f32;
+        self.unanswered += chunks.len();
+        self.watched.extend(&chunks);
         chunks
     }
 
-    pub fn arrived(&mut self, chunk: ChunkPos) -> Arrival {
+    /// A chunk came from the world. Returns whether the client still needs it.
+    pub fn arrived(&mut self, chunk: ChunkPos) -> bool {
+        self.unanswered -= 1;
         let wanted = self.watched.contains(&chunk);
         if wanted {
             self.loaded.insert(chunk);
         }
-        let Batch::Filling { missing, sent } = &mut self.batch else {
-            return Arrival {
-                wanted: false,
-                starts_batch: false,
-                finishes_batch: None,
-            };
-        };
-        let starts_batch = wanted && *sent == 0;
-        *missing -= 1;
-        *sent += u32::from(wanted);
-        let (missing, sent) = (*missing, *sent);
-        if missing == 0 {
-            self.batch = if sent == 0 {
-                Batch::Idle
-            } else {
-                Batch::Unacknowledged
-            };
-        }
-        Arrival {
-            wanted,
-            starts_batch,
-            finishes_batch: (missing == 0 && sent > 0).then_some(sent),
-        }
+        wanted
     }
 
     /// The world will not send this chunk. It is asked for again if it is still in view.
-    pub fn refused(&mut self, chunk: ChunkPos) -> Arrival {
+    pub fn refused(&mut self, chunk: ChunkPos) {
+        self.unanswered -= 1;
         self.watched.remove(&chunk);
-        self.arrived(chunk)
     }
 
+    /// A batch of chunks went out to the client.
+    pub fn sent_batch(&mut self) {
+        self.unacknowledged += 1;
+    }
+
+    /// The client has processed a batch.
     pub fn acknowledged(&mut self, chunks_per_tick: f32) {
-        if self.batch == Batch::Unacknowledged {
-            self.batch = Batch::Idle;
-            // The cast turns NaN and negative numbers into 0.
-            self.batch_size = (chunks_per_tick as usize).clamp(1, MAX_BATCH);
+        if self.unacknowledged == 0 {
+            return;
         }
+        self.unacknowledged -= 1;
+        self.max_unacknowledged = MAX_UNACKNOWLEDGED;
+        self.rate = if chunks_per_tick.is_nan() {
+            MIN_RATE
+        } else {
+            chunks_per_tick.clamp(MIN_RATE, MAX_RATE)
+        };
     }
 
     fn view(&self) -> ChunkRect {
@@ -170,34 +159,34 @@ mod tests {
         ChunkStream::new(ChunkPos::new(0, 0), 2)
     }
 
-    /// Runs batches until nothing is left to load, and returns the chunks sent.
+    /// The world answers at once, and all of it goes to the client as one batch.
+    fn answer(stream: &mut ChunkStream, chunks: &[ChunkPos]) {
+        for &chunk in chunks {
+            assert!(stream.arrived(chunk));
+        }
+        if !chunks.is_empty() {
+            stream.sent_batch();
+        }
+    }
+
+    /// Loads the whole view with a client that answers at once. Returns the number of chunks.
     fn load_all(stream: &mut ChunkStream) -> usize {
         let mut total = 0;
         loop {
-            let batch = stream.next_batch();
-            if batch.is_empty() {
+            let chunks = stream.next_requests();
+            if chunks.is_empty() {
                 return total;
             }
-            for (i, &chunk) in batch.iter().enumerate() {
-                let arrival = stream.arrived(chunk);
-                assert!(arrival.wanted);
-                assert_eq!(arrival.starts_batch, i == 0);
-                let is_last = i + 1 == batch.len();
-                assert_eq!(
-                    arrival.finishes_batch,
-                    is_last.then_some(batch.len() as u32)
-                );
-            }
-            assert!(stream.next_batch().is_empty(), "must wait for the client");
+            answer(stream, &chunks);
             stream.acknowledged(5.0);
-            total += batch.len();
+            total += chunks.len();
         }
     }
 
     #[test]
     fn loads_the_view_nearest_first() {
         let mut stream = stream();
-        assert_eq!(stream.next_batch()[0], ChunkPos::new(0, 0));
+        assert_eq!(stream.next_requests()[0], ChunkPos::new(0, 0));
         assert_eq!(load_all(&mut self::stream()), 7 * 7);
     }
 
@@ -218,56 +207,85 @@ mod tests {
         let mut stream = stream();
         load_all(&mut stream);
         assert_eq!(stream.resize(1).len(), 7 * 7 - 5 * 5);
-        assert!(stream.next_batch().is_empty());
+        assert!(stream.next_requests().is_empty());
     }
 
     #[test]
-    fn a_batch_that_went_out_of_range_does_not_block_the_next() {
+    fn chunks_that_went_out_of_range_are_not_wanted() {
         let mut stream = stream();
-        let batch = stream.next_batch();
+        let asked = stream.next_requests();
         stream.recenter(ChunkPos::new(100, 100));
-        for chunk in batch {
-            let arrival = stream.arrived(chunk);
-            assert!(!arrival.wanted && arrival.finishes_batch.is_none());
+        for chunk in asked {
+            assert!(!stream.arrived(chunk));
         }
-        assert!(!stream.next_batch().is_empty());
+        assert!(!stream.next_requests().is_empty());
     }
 
     #[test]
-    fn refused_chunks_are_not_counted_and_asked_for_again() {
+    fn refused_chunks_are_asked_for_again() {
         let mut stream = stream();
-        let batch = stream.next_batch();
-        let (refused, arriving) = batch.split_at(4);
-        for &chunk in refused {
-            let arrival = stream.refused(chunk);
-            assert!(!arrival.wanted && !arrival.starts_batch);
+        let asked = stream.next_requests();
+        for &chunk in &asked {
+            stream.refused(chunk);
         }
-        let finished = arriving.iter().map(|&chunk| stream.arrived(chunk));
-        assert_eq!(finished.last().unwrap().finishes_batch, Some(5));
-        stream.acknowledged(5.0);
-        assert_eq!(stream.next_batch()[..4], *refused);
+        assert_eq!(stream.next_requests(), asked);
     }
 
     #[test]
-    fn a_batch_refused_completely_does_not_block_the_next() {
-        let mut stream = stream();
-        let batch = stream.next_batch();
-        for &chunk in &batch {
-            assert!(stream.refused(chunk).finishes_batch.is_none());
+    fn waits_for_the_first_acknowledgement_and_then_for_every_tenth() {
+        let mut stream = ChunkStream::new(ChunkPos::new(0, 0), 10);
+        let first = stream.next_requests();
+        assert_eq!(first.len(), 9);
+        answer(&mut stream, &first);
+        assert!(stream.next_requests().is_empty());
+
+        stream.acknowledged(4.0);
+        for _ in 0..MAX_UNACKNOWLEDGED {
+            let chunks = stream.next_requests();
+            assert_eq!(chunks.len(), 4);
+            answer(&mut stream, &chunks);
         }
-        assert_eq!(stream.next_batch(), batch);
+        assert!(stream.next_requests().is_empty());
+        stream.acknowledged(4.0);
+        assert_eq!(stream.next_requests().len(), 4);
     }
 
     #[test]
-    fn survives_nonsense_rates() {
-        for (rate, expected) in [(f32::NAN, 1), (-5.0, 1), (f32::INFINITY, 49)] {
-            let mut stream = stream();
-            for chunk in stream.next_batch() {
-                stream.arrived(chunk);
-            }
+    fn a_world_that_falls_behind_is_not_asked_for_more() {
+        let mut stream = ChunkStream::new(ChunkPos::new(0, 0), 10);
+        let asked: usize = (0..50).map(|_| stream.next_requests().len()).sum();
+        assert_eq!(asked, 2 * 9);
+    }
+
+    #[test]
+    fn keeps_to_the_rate_of_the_client() {
+        for (rate, expected) in [
+            (3.5, 35),
+            (0.25, 2),
+            (64.0, 520),
+            (f32::INFINITY, 520),
+            (f32::NAN, 0),
+            (-5.0, 0),
+        ] {
+            let mut stream = ChunkStream::new(ChunkPos::new(0, 0), 10);
+            let first = stream.next_requests();
+            answer(&mut stream, &first);
             stream.acknowledged(rate);
-            stream.recenter(ChunkPos::new(100, 100));
-            assert_eq!(stream.next_batch().len(), expected, "{rate}");
+            let mut sent = 0;
+            for _ in 0..10 {
+                let chunks = stream.next_requests();
+                answer(&mut stream, &chunks);
+                stream.acknowledged(rate);
+                sent += chunks.len();
+            }
+            assert_eq!(sent, expected, "{rate}");
         }
+    }
+
+    #[test]
+    fn acknowledging_what_was_not_sent_changes_nothing() {
+        let mut stream = stream();
+        stream.acknowledged(64.0);
+        assert_eq!(stream.next_requests().len(), 9);
     }
 }

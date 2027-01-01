@@ -20,7 +20,7 @@ const FULL_LIGHT: u8 = 15;
 
 pub fn encode(chunk: &ChunkSnapshot, biome: u32) -> ClientboundLevelChunkWithLight {
     let mut buffer = Vec::new();
-    for section in &chunk.sections {
+    for section in &*chunk.sections {
         put_section(&mut buffer, section, biome);
     }
     let heightmaps = [
@@ -201,7 +201,7 @@ mod tests {
         }
         ChunkSnapshot {
             pos: ChunkPos::new(3, -2),
-            sections,
+            sections: sections.into(),
         }
     }
 

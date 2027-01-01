@@ -84,6 +84,7 @@ pub struct ShardFailed {
 
 pub struct Cluster {
     cfg: ValidatedConfig,
+    untouched: flat::Untouched,
     rules: HandoffRules,
     mode: Mode,
     view_distance: u8,
@@ -108,6 +109,7 @@ impl Cluster {
         let spawn_column = flat::spawn_column(layout);
         let spawn_chunk = spawn_column.chunk();
         Ok(Self {
+            untouched: flat::Untouched::default(),
             rules: HandoffRules::new(&cfg.seams)?,
             mode,
             view_distance: u8::try_from(view_distance)
@@ -150,6 +152,7 @@ impl Cluster {
         let layout = self.cfg.layout();
         let ctx = Context {
             cfg: &self.cfg,
+            untouched: &self.untouched,
             rules: &self.rules,
             now: self.now,
             view_distance: self.view_distance,
