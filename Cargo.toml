@@ -54,6 +54,7 @@ bincode = { version = "2", features = ["serde"] }
 crossbeam-channel = "0.5"
 rayon = "1"
 criterion = "0.5"
+uuid = { version = "1", default-features = false }
 vstd = "=0.0.0-2026-12-27-0304"
 
 [workspace.lints.rust]

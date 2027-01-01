@@ -14,10 +14,16 @@ workspace = true
 
 [dependencies]
 sw-core.workspace = true
-sw-world.workspace = true
-sw-rules.workspace = true
-sw-weather.workspace = true
 sw-islands.workspace = true
-sw-proto.workspace = true
-sw-net.workspace = true
-sw-store.workspace = true
+sw-verified.workspace = true
+sw-world.workspace = true
+rayon.workspace = true
+thiserror.workspace = true
+uuid.workspace = true
+
+[dev-dependencies]
+rand_core.workspace = true
+
+[[bench]]
+name = "tick"
+harness = false

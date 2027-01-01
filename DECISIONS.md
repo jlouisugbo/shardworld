@@ -117,3 +117,15 @@ Env-gated test flags (from `docs/projects/00-INDEX.md`): `SW_PROCESS_TESTS=1`, `
 - [J1] Generate flat chunks on demand and keep only changed ones - the full 288 x 288 chunks would take gigabytes.
 - [J1] Compute sky light per column - exact for the flat world, too dark under overhangs; real light propagation can come with real terrain.
 - [J1] No compression - the server is for loopback and private networks, and it can be added in `Connection` alone.
+- [J2] A tick has three steps with a barrier after each: players' inputs, block changes and chunk requests, then views and handoffs - a transfer is only ever pending between two ticks, so input is routed after it arrived and never meets a player in transit.
+- [J2] Block requests for the player's own shard and for others take the same path and run in the same tick - what players see does not depend on where the borders are, and a test compares it with a single shard. P5's one-tick delay would only matter between processes.
+- [J2] Within a tick all moves come before all block changes, and block changes take effect in the order of the inputs - both are the same on every shard. So a block is refused where a player ends up in that tick, even if the placing was sent first.
+- [J2] No halo or ghost copies - shards hand read-only data to each other at the barriers, which is enough in one process.
+- [J2] `Player` is not `Clone`, and a handoff moves it with `Owned::detach` and `receive` - the compiler then rules out a second copy and a second delivery within the process, which the handoff proof assumes.
+- [J2] `Owned` has no mutable access, so changing a player is `remove` and then `spawn` of the same id - both are steps of the proved model, and `sw-verified` stays as it is.
+- [J2] The cluster panics if a player id joins while in use - the proof assumes fresh ids, and ids come from one counter.
+- [J2] `Cluster::tick` consumes the cluster and returns it only on success - after an `IslandPanic` nobody can keep using half-ticked chunks.
+- [J2] The cluster counts its own ticks, and move limits refill per tick - shard logic reads no clock.
+- [J2] Terrain generation and move checks moved from `minecraft/` to `sw-shard` - shards decide on both, and neither knows about Minecraft.
+- [J2] `sw-shard` depends on `uuid` - a typed account id is clearer than a bare `u128`, and azalea uses the same crate.
+- [J2] Tick times with everyone sprinting back and forth over one border, 10 chunks view distance and a block change every 5 ticks, for 1 / 10 / 50 players: median 0.03 / 0.08 / 0.23 ms, 99% 0.7 / 2.8 / 13 ms, worst 11 / 8 / 27 ms of the 50 ms budget - `cargo bench -p sw-shard`, one run on a 10-core laptop with load average about 18. The slow ticks are those in which all players enter new chunks at once; generating and copying a chunk takes about 12 µs.
