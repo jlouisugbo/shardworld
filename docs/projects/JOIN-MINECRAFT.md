@@ -4,8 +4,8 @@
 and notices nothing. Two friends can see each other and each other's block changes on both sides
 of the border.
 
-This replaces the P0–P13 stage order. Those specs still describe how each part works, but only
-the parts listed here are being built.
+This replaces the P0–P13 stage order of the simulator, which is on the branch
+`archive/full-simulator`.
 
 ## How it fits together
 
