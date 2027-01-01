@@ -139,4 +139,4 @@ java -cp "classes:$CP" OfficialCodecCheck 127.0.0.1 25565   # with our server ru
   darker than it should be.
 - Nothing reacts to changed blocks: sand floats, fluids stay.
 - No chat, commands, pick-block, swapping hands, or arm and sneak animations.
-- The traffic is neither compressed nor encrypted.
+- The traffic is not encrypted.

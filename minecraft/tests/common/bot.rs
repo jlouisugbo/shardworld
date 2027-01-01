@@ -46,7 +46,8 @@ impl Bot {
         bot.expect("spawning", |event| matches!(event, Event::Spawn))
             .await;
         bot.wait_until("the chunk around the spawn", |bot| {
-            bot.block(1560, -61, 2304).is_some()
+            let at = bot.position();
+            bot.block(at.x as i32, -61, at.z as i32).is_some()
         })
         .await;
         bot

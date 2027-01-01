@@ -1,3 +1,5 @@
+use std::sync::Arc;
+
 use sw_core::{BlockPos, ChunkPos, LocalBlockPos, ValidatedConfig};
 
 use crate::block::BlockState;
@@ -7,7 +9,8 @@ use crate::section::Section;
 pub struct Chunk {
     pub pos: ChunkPos,
     min_y: i32,
-    sections: Vec<Section>,
+    /// Copied on the next change if someone else holds them too.
+    sections: Arc<[Section]>,
     heightmap: Box<[i16; 256]>,
 }
 
@@ -17,7 +20,8 @@ impl Chunk {
         Self {
             pos,
             min_y,
-            sections: vec![Section::new_filled(BlockState::AIR); cfg.derived.sections_per_chunk],
+            sections: vec![Section::new_filled(BlockState::AIR); cfg.derived.sections_per_chunk]
+                .into(),
             heightmap: Box::new([min_y as i16; 256]),
         }
     }
@@ -43,7 +47,8 @@ impl Chunk {
         let section_idx = ((p.y - self.min_y) / 16) as usize;
         let y_in_section = ((p.y - self.min_y) % 16) as u8;
         let local = p.local();
-        let old = self.sections[section_idx].set(local.x, y_in_section, local.z, state);
+        let sections = Arc::make_mut(&mut self.sections);
+        let old = sections[section_idx].set(local.x, y_in_section, local.z, state);
         self.update_heightmap(local.x, local.z, p.y, old, state);
         old
     }
@@ -91,6 +96,12 @@ impl Chunk {
     pub fn sections(&self) -> &[Section] {
         &self.sections
     }
+
+    /// The blocks as they are now. Later changes to the chunk do not show in them, and until there
+    /// is one, every call returns the same allocation.
+    pub fn shared_sections(&self) -> Arc<[Section]> {
+        Arc::clone(&self.sections)
+    }
 }
 
 #[cfg(test)]
@@ -125,6 +136,18 @@ mod tests {
 
     fn chunk_block_pos(chunk: ChunkPos, lx: u8, y: i32, lz: u8) -> BlockPos {
         BlockPos::from_chunk_local(chunk, LocalBlockPos { x: lx, y, z: lz })
+    }
+
+    #[test]
+    fn shared_sections_keep_what_they_had() {
+        let pos = BlockPos::new(3, 70, 5);
+        let mut chunk = Chunk::new_empty(pos.chunk(), &test_cfg());
+        let before = chunk.shared_sections();
+        assert!(Arc::ptr_eq(&before, &chunk.shared_sections()));
+        chunk.set(pos, BlockState::STONE);
+        assert!(before.iter().all(|section| section.non_air() == 0));
+        assert_eq!(chunk.get(pos), BlockState::STONE);
+        assert!(!Arc::ptr_eq(&before, &chunk.shared_sections()));
     }
 
     proptest! {

@@ -100,7 +100,7 @@ fn max_payload(cfg: &ValidatedConfig) -> usize {
 pub fn encode(chunk: &ChunkSnapshot, min_y: i32) -> Vec<u8> {
     let mut states: Vec<BlockState> = Vec::new();
     let mut runs: Vec<(u32, u16)> = Vec::new();
-    for section in &chunk.sections {
+    for section in &*chunk.sections {
         for (y, z, x) in positions(16) {
             let state = section.get(x, y as u8, z);
             let known = states.iter().position(|&known| known == state);

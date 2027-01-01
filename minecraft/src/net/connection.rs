@@ -12,6 +12,7 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
 use tokio::time::timeout;
 
+use super::compression::{Compressor, decompress};
 use super::registries;
 use crate::world::WorldStopped;
 
@@ -34,6 +35,8 @@ pub enum ConnectionError {
     FrameTooLong { length: usize, limit: usize },
     #[error("the client sent an invalid frame length")]
     BadFrameLength,
+    #[error("the client sent a frame that does not decompress to what it claims")]
+    BadCompression,
     #[error("the client sent more than {MAX_FRAMES_PER_SECOND} packets in a second")]
     TooManyFrames,
     #[error("could not decode a packet: {0}")]
@@ -67,6 +70,7 @@ pub struct Connection {
     inbound: BytesMut,
     outbound: Vec<u8>,
     max_frame: usize,
+    compressor: Option<Compressor>,
     write_timeout: Duration,
     frames: u32,
     frames_since: Instant,
@@ -79,6 +83,7 @@ impl Connection {
             inbound: BytesMut::new(),
             outbound: Vec::new(),
             max_frame: MAX_LOGIN_FRAME,
+            compressor: None,
             write_timeout,
             frames: 0,
             frames_since: Instant::now(),
@@ -89,12 +94,21 @@ impl Connection {
         self.max_frame = MAX_FRAME;
     }
 
+    /// From now on, both sides send compressed frames.
+    pub fn start_compression(&mut self) {
+        self.compressor = Some(Compressor::new());
+    }
+
     /// Cancel safe: a partly received frame stays buffered.
     pub async fn read_frame(&mut self) -> Result<BytesMut, ConnectionError> {
         loop {
             if let Some(frame) = take_frame(&mut self.inbound, self.max_frame)? {
                 self.count_frame()?;
-                return Ok(frame);
+                return if self.compressor.is_some() {
+                    decompress(frame, self.max_frame)
+                } else {
+                    Ok(frame)
+                };
             }
             if self.stream.read_buf(&mut self.inbound).await? == 0 {
                 return Err(ConnectionError::Closed);
@@ -113,14 +127,19 @@ impl Connection {
         packet: impl Packet<P>,
     ) -> Result<(), ConnectionError> {
         let encoded = serialize_packet(registries::context(), &packet.into_variant())?;
-        self.queue_encoded(&encoded);
-        Ok(())
+        self.queue_encoded(&encoded)
     }
 
     /// Queues a packet that already starts with its id.
-    pub fn queue_encoded(&mut self, packet: &[u8]) {
-        put_varint(&mut self.outbound, packet.len() as u32);
-        self.outbound.extend_from_slice(packet);
+    pub fn queue_encoded(&mut self, packet: &[u8]) -> Result<(), ConnectionError> {
+        let compressed = match &mut self.compressor {
+            Some(compressor) => Some(compressor.compress(packet)?),
+            None => None,
+        };
+        let frame = compressed.as_deref().unwrap_or(packet);
+        put_varint(&mut self.outbound, frame.len() as u32);
+        self.outbound.extend_from_slice(frame);
+        Ok(())
     }
 
     pub async fn flush(&mut self) -> Result<(), ConnectionError> {
@@ -179,25 +198,32 @@ pub fn decode<P: ProtocolPacket + std::fmt::Debug>(frame: &[u8]) -> Result<P, Co
 
 /// Removes the first frame from `buffer`, or returns `None` if it has not fully arrived.
 fn take_frame(buffer: &mut BytesMut, limit: usize) -> Result<Option<BytesMut>, ConnectionError> {
+    let Some((length, header)) = length_prefix(buffer)? else {
+        return Ok(None);
+    };
+    if length == 0 {
+        return Err(ConnectionError::BadFrameLength);
+    }
+    if length > limit {
+        return Err(ConnectionError::FrameTooLong { length, limit });
+    }
+    if buffer.len() < header + length {
+        return Ok(None);
+    }
+    buffer.advance(header);
+    Ok(Some(buffer.split_to(length)))
+}
+
+/// The length that `bytes` start with, and how many bytes it takes. `None` if there are too few.
+pub fn length_prefix(bytes: &[u8]) -> Result<Option<(usize, usize)>, ConnectionError> {
     let mut length = 0;
-    for (i, &byte) in buffer.iter().enumerate() {
+    for (i, &byte) in bytes.iter().enumerate() {
         if i == MAX_LENGTH_BYTES {
             return Err(ConnectionError::BadFrameLength);
         }
         length |= usize::from(byte & 0x7f) << (7 * i);
         if byte & 0x80 == 0 {
-            if length == 0 {
-                return Err(ConnectionError::BadFrameLength);
-            }
-            if length > limit {
-                return Err(ConnectionError::FrameTooLong { length, limit });
-            }
-            let header = i + 1;
-            if buffer.len() < header + length {
-                return Ok(None);
-            }
-            buffer.advance(header);
-            return Ok(Some(buffer.split_to(length)));
+            return Ok(Some((length, i + 1)));
         }
     }
     Ok(None)

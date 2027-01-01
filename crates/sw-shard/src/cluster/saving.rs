@@ -30,7 +30,7 @@ impl Cluster {
                 && let Some(pos) = shard.unsaved.pop_first()
             {
                 let chunk = shard.chunks.get(pos).expect("changed chunks stay loaded");
-                let sections = chunk.sections().to_vec();
+                let sections = chunk.shared_sections();
                 taken.push(ChunkSnapshot { pos, sections });
             }
         }

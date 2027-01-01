@@ -27,3 +27,7 @@ rand_chacha.workspace = true
 [[bench]]
 name = "tick"
 harness = false
+
+[[bench]]
+name = "chunks"
+harness = false

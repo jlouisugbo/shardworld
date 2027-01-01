@@ -198,7 +198,7 @@ impl Client {
             Update::Shard(_) => {}
             Update::Chunk(chunk) => {
                 if self.asked.contains(&chunk.pos) {
-                    self.chunks.insert(chunk.pos, chunk.sections.clone());
+                    self.chunks.insert(chunk.pos, chunk.sections.to_vec());
                 }
             }
             Update::BlockChanged { pos, state } => {

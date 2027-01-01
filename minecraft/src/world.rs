@@ -5,7 +5,7 @@
 //! for a connection: a player whose channel is full is removed, which closes the channel. Since it
 //! counts ticks, nothing that others do in a tick can fill it.
 //!
-//! The thread does not wait for the disk either. It copies changed chunks and hands them to another
+//! The thread does not wait for the disk either. It hands snapshots of changed chunks to another
 //! thread, which runs [`saves::save_all`].
 
 use std::collections::BTreeMap;
@@ -20,7 +20,7 @@ use thiserror::Error;
 use tokio::sync::mpsc::error::{TryRecvError, TrySendError};
 use tokio::sync::{mpsc, oneshot};
 use tokio::task::JoinHandle;
-use tracing::{error, info, warn};
+use tracing::{debug, error, info, warn};
 
 use crate::saves::{self, ChunkStore};
 
@@ -55,6 +55,10 @@ impl WorldHandle {
             .map_err(|_| WorldStopped)
     }
 
+    pub fn tick_length(&self) -> Duration {
+        self.tick_length
+    }
+
     /// How many messages a player gets within `time`, at most.
     pub fn ticks_in(&self, time: Duration) -> usize {
         time.div_duration_f64(self.tick_length).ceil() as usize
@@ -71,8 +75,12 @@ const MAX_EVENTS_PER_TICK: usize = 4 * EVENT_QUEUE;
 const MAX_LAG: Duration = Duration::from_secs(1);
 /// The most that a crash can lose, plus the time that saving takes.
 pub const SAVE_INTERVAL: Duration = Duration::from_secs(30);
-/// Copying a chunk takes a few microseconds. The rest follows when these are on disk.
+/// Chunks that change again while they wait to be written have to be copied. The rest follows when
+/// these are on disk.
 const MAX_CHUNKS_PER_SAVE: usize = 256;
+
+/// Ten seconds of ticks.
+const TICKS_PER_REPORT: usize = 200;
 
 pub struct World {
     cluster: Cluster,
@@ -178,7 +186,9 @@ impl World {
     ) -> Result<Cluster, ShardFailed> {
         let mut next = Instant::now();
         let mut next_save = next + save_interval;
+        let mut tick_times = Vec::with_capacity(TICKS_PER_REPORT);
         while stopped.try_recv() == Err(oneshot::error::TryRecvError::Empty) {
+            let start = Instant::now();
             let mut events = Vec::new();
             while events.len() < MAX_EVENTS_PER_TICK {
                 match inbox.try_recv() {
@@ -201,6 +211,11 @@ impl World {
                     Err(TrySendError::Full(())) => {}
                     Err(TrySendError::Closed(())) => return Ok(self.cluster),
                 }
+            }
+
+            tick_times.push(start.elapsed());
+            if tick_times.len() == TICKS_PER_REPORT {
+                report(&mut tick_times, self.sessions.len());
             }
 
             next += self.tick_length;
@@ -271,6 +286,21 @@ impl World {
         }
         Ok(self)
     }
+}
+
+/// Logs how long ticks took, and forgets them.
+fn report(tick_times: &mut Vec<Duration>, players: usize) {
+    tick_times.sort_unstable();
+    let count = tick_times.len();
+    debug!(
+        players,
+        average = ?tick_times.iter().sum::<Duration>() / count as u32,
+        median = ?tick_times[count / 2],
+        p99 = ?tick_times[count * 99 / 100],
+        worst = ?tick_times[count - 1],
+        "tick times"
+    );
+    tick_times.clear();
 }
 
 #[cfg(test)]

@@ -1,5 +1,6 @@
 import io.netty.buffer.ByteBuf;
 import io.netty.buffer.Unpooled;
+import io.netty.channel.embedded.EmbeddedChannel;
 import java.io.DataInputStream;
 import java.io.EOFException;
 import java.io.IOException;
@@ -23,6 +24,8 @@ import net.minecraft.core.RegistrySynchronization;
 import net.minecraft.core.SectionPos;
 import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.nbt.NbtOps;
+import net.minecraft.network.CompressionDecoder;
+import net.minecraft.network.CompressionEncoder;
 import net.minecraft.network.FriendlyByteBuf;
 import net.minecraft.network.ProtocolInfo;
 import net.minecraft.network.RegistryFriendlyByteBuf;
@@ -231,6 +234,9 @@ public class OfficialCodecCheck {
         final List<Packet<?>> unread = new ArrayList<>();
         ProtocolInfo<?> inbound = LoginProtocols.CLIENTBOUND;
         ProtocolInfo<?> outbound = HandshakeProtocols.SERVERBOUND;
+        /** Null until the login is over. */
+        EmbeddedChannel decompress, compress;
+        int compressedFrames;
         RegistryAccess registries;
         int entityId, teleports, keepAlives;
         Vec3 pos;
@@ -246,6 +252,10 @@ public class OfficialCodecCheck {
         void send(Packet<?> packet) throws IOException {
             ByteBuf body = Unpooled.buffer();
             ((net.minecraft.network.codec.StreamCodec) outbound.codec()).encode(body, packet);
+            if (compress != null) {
+                compress.writeOutbound(body);
+                body = compress.readOutbound();
+            }
             ByteBuf frame = Unpooled.buffer();
             VarInt.write(frame, body.readableBytes());
             frame.writeBytes(body);
@@ -261,6 +271,11 @@ public class OfficialCodecCheck {
                 if ((b & 0x80) == 0) break;
             }
             ByteBuf frame = Unpooled.wrappedBuffer(in.readNBytes(length));
+            if (decompress != null) {
+                if (VarInt.read(frame.duplicate()) > 0) compressedFrames++;
+                decompress.writeInbound(frame);
+                frame = decompress.readInbound();
+            }
             int id = VarInt.read(frame.duplicate());
             Packet<?> packet;
             try {
@@ -278,10 +293,15 @@ public class OfficialCodecCheck {
             send(new ClientIntentionPacket(SharedConstants.getProtocolVersion(), "localhost", 25565, ClientIntent.LOGIN));
             outbound = LoginProtocols.SERVERBOUND;
             send(new ServerboundHelloPacket(name, new java.util.UUID(0, 0)));
+            int threshold = ((ClientboundSetupCompressionPacket) read()).compressionThreshold();
             var finished = (ClientboundLoginFinishedPacket) read();
+            check(ConnectionOptionsPacket.isCompression(finished.options()), "compression is on");
+            check(!ConnectionOptionsPacket.isEncryption(finished.options()), "encryption is off");
             var uuid = net.minecraft.core.UUIDUtil.createOfflinePlayerUUID(name);
             check(finished.gameProfile().id().equals(uuid), "offline uuid");
             send(ServerboundLoginAcknowledgedPacket.INSTANCE);
+            decompress = new EmbeddedChannel(new CompressionDecoder(threshold, true));
+            compress = new EmbeddedChannel(new CompressionEncoder(threshold));
             inbound = ConfigurationProtocols.CLIENTBOUND;
             outbound = ConfigurationProtocols.SERVERBOUND;
             send(new ServerboundClientInformationPacket(options));

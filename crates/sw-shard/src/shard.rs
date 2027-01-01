@@ -33,8 +33,8 @@ const ISLAND_BUFFER_CHUNKS: i32 = 1;
 #[derive(Debug, PartialEq, Eq)]
 pub struct ChunkSnapshot {
     pub pos: ChunkPos,
-    /// From the bottom of the world up.
-    pub sections: Vec<Section>,
+    /// From the bottom of the world up. Chunks with the same blocks may share them.
+    pub sections: Arc<[Section]>,
 }
 
 pub(crate) struct Shard {
@@ -52,6 +52,7 @@ pub(crate) struct Shard {
 /// What all shards share during a tick.
 pub(crate) struct Context<'a> {
     pub cfg: &'a ValidatedConfig,
+    pub untouched: &'a flat::Untouched,
     pub rules: &'a HandoffRules,
     pub now: Tick,
     pub view_distance: u8,
@@ -225,8 +226,8 @@ impl Shard {
             .map(|watch| {
                 let pos = watch.chunk;
                 let sections = match self.chunks.get(pos) {
-                    Some(chunk) => chunk.sections().to_vec(),
-                    None => flat::chunk(pos, ctx.cfg).sections().to_vec(),
+                    Some(chunk) => chunk.shared_sections(),
+                    None => ctx.untouched.sections(pos, ctx.cfg),
                 };
                 (watch, ChunkSnapshot { pos, sections })
             })

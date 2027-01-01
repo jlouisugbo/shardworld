@@ -11,6 +11,7 @@ use tokio::task::JoinSet;
 use tokio::time::timeout;
 use tracing::{info, warn};
 
+use super::chunk_cache::ChunkCache;
 use super::connection::{Connection, ConnectionError};
 use super::login::{self, ServerStatus};
 use super::play;
@@ -43,6 +44,7 @@ struct Shared {
     config: ServerConfig,
     world: WorldHandle,
     registries: RegistryPackets,
+    chunks: ChunkCache,
     slots: Arc<Semaphore>,
     next_player: AtomicU32,
 }
@@ -65,6 +67,7 @@ impl Server {
                 config,
                 world,
                 registries,
+                chunks: ChunkCache::new(),
                 next_player: AtomicU32::new(1),
             }),
         })
@@ -134,5 +137,6 @@ async fn session(shared: &Shared, stream: TcpStream) -> Result<(), ConnectionErr
         return Ok(());
     };
     let player = PlayerId(shared.next_player.fetch_add(1, Ordering::Relaxed));
-    play::run(&mut connection, config, &shared.world, player, client).await
+    let (world, chunks) = (&shared.world, &shared.chunks);
+    play::run(&mut connection, config, world, chunks, player, client).await
 }

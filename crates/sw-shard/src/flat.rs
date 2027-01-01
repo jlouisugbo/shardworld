@@ -1,8 +1,10 @@
 //! The terrain before anyone changes it: flat grass, with a line of sand on both sides of every
 //! shard border.
 
+use std::sync::{Arc, OnceLock};
+
 use sw_core::{BlockPos, CHUNK_SIZE, ChunkPos, Layout, LocalBlockPos, ValidatedConfig};
-use sw_world::{BlockState, Chunk, DVec3};
+use sw_world::{BlockState, Chunk, DVec3, Section};
 
 use crate::movement::Pose;
 
@@ -15,6 +17,7 @@ const LAYERS: [BlockState; 4] = [
 ];
 /// Close enough to a border for its marker to be in sight on joining.
 const SPAWN_DISTANCE_TO_BORDER: i32 = 24;
+const SIDES: [(i32, i32); 4] = [(-1, 0), (1, 0), (0, -1), (0, 1)];
 
 /// Outside the world the chunk is empty.
 pub fn chunk(pos: ChunkPos, cfg: &ValidatedConfig) -> Chunk {
@@ -35,6 +38,37 @@ pub fn chunk(pos: ChunkPos, cfg: &ValidatedConfig) -> Chunk {
         }
     }
     chunk
+}
+
+/// The blocks of chunks that nobody changed, generated once for all chunks that look the same.
+///
+/// Only the lines along shard borders differ, so there is one kind for every set of sides with a
+/// border, and one outside the world.
+#[derive(Default)]
+pub struct Untouched([OnceLock<Arc<[Section]>>; 1 + (1 << SIDES.len())]);
+
+impl Untouched {
+    /// The same blocks as those of [`chunk`].
+    pub fn sections(&self, pos: ChunkPos, cfg: &ValidatedConfig) -> Arc<[Section]> {
+        let kind = &self.0[kind(pos, cfg.layout())];
+        Arc::clone(kind.get_or_init(|| chunk(pos, cfg).shared_sections()))
+    }
+}
+
+fn kind(pos: ChunkPos, layout: &Layout) -> usize {
+    let owner = layout.shard_of(pos);
+    if owner.is_none() {
+        return 1 << SIDES.len();
+    }
+    let has_border = |(dx, dz)| {
+        let neighbor = layout.shard_of(ChunkPos::new(pos.x + dx, pos.z + dz));
+        neighbor.is_some() && neighbor != owner
+    };
+    SIDES
+        .into_iter()
+        .enumerate()
+        .map(|(i, side)| usize::from(has_border(side)) << i)
+        .sum()
 }
 
 /// The middle of the world, moved next to the western border of the shard there.
@@ -65,7 +99,7 @@ pub fn spawn_pose(chunk: &Chunk, column: BlockPos) -> Pose {
 
 fn touches_border(pos: BlockPos, layout: &Layout) -> bool {
     let owner = layout.shard_of(pos.chunk());
-    [(-1, 0), (1, 0), (0, -1), (0, 1)]
+    SIDES
         .into_iter()
         .filter_map(|(dx, dz)| {
             layout.shard_of(BlockPos::new(pos.x + dx, pos.y, pos.z + dz).chunk())
@@ -76,7 +110,7 @@ fn touches_border(pos: BlockPos, layout: &Layout) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use sw_core::Config;
+    use sw_core::{ChunkRect, Config, LayoutKind};
 
     fn config() -> ValidatedConfig {
         Config::from_toml_str(include_str!("../../../config/default.toml"))
@@ -108,6 +142,35 @@ mod tests {
         let cfg = config();
         assert_eq!(surface(&cfg, -1, 100), BlockState::AIR);
         assert_eq!(surface(&cfg, cfg.world.size_blocks, 100), BlockState::AIR);
+    }
+
+    #[test]
+    fn untouched_chunks_have_the_generated_blocks() {
+        // With shards of a single chunk, all four sides can have a border.
+        for (layout, grid, size) in [
+            (LayoutKind::Grid, 3, 4),
+            (LayoutKind::Grid, 1, 12),
+            (LayoutKind::Grid, 12, 1),
+            (LayoutKind::Brick, 3, 4),
+        ] {
+            let mut cfg = config().cfg;
+            cfg.world.size_blocks = grid * size * CHUNK_SIZE;
+            cfg.world.region_size_chunks = 1;
+            cfg.world.height_blocks = 32;
+            cfg.shard.layout = layout;
+            (cfg.shard.grid_w, cfg.shard.grid_h) = (grid, grid);
+            cfg.shard.size_chunks = size;
+            let cfg = cfg.validate().unwrap();
+            let untouched = Untouched::default();
+            for pos in ChunkRect::new(-2, -2, 14, 14).iter() {
+                let sections = untouched.sections(pos, &cfg);
+                assert_eq!(
+                    *sections,
+                    *chunk(pos, &cfg).sections(),
+                    "{layout:?} {pos:?}"
+                );
+            }
+        }
     }
 
     #[test]

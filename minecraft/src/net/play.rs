@@ -37,17 +37,17 @@ use azalea_registry::builtin::{EntityKind, ItemKind};
 use sw_core::{BlockPos, ChunkPos, ShardId};
 use sw_world::{BlockState, DVec3};
 use tokio::sync::mpsc;
-use tokio::time::{Instant, MissedTickBehavior, interval_at};
+use tokio::time::{Instant, MissedTickBehavior, interval, interval_at};
 use tracing::{debug, info};
 
-use super::chunk_encoding;
-use super::chunk_stream::{Arrival, ChunkStream};
+use super::chunk_cache::ChunkCache;
+use super::chunk_stream::ChunkStream;
 use super::connection::{Connection, ConnectionError, decode, message};
 use super::login::LoggedIn;
 use super::registries;
 use crate::blocks::{placed_by, to_minecraft};
 use crate::config::ServerConfig;
-use crate::world::{Action, ChunkSnapshot, PlayerEvent, PlayerId, Pose, Profile, WorldHandle};
+use crate::world::{Action, PlayerEvent, PlayerId, Pose, Profile, WorldHandle};
 use crate::world::{WorldStopped, WorldUpdate};
 
 /// How much longer than the write timeout a client may lag behind the world, so that a client that has
@@ -64,6 +64,7 @@ const FIRST_HOTBAR_SLOT: u16 = 36;
 struct Session<'a> {
     connection: &'a mut Connection,
     world: &'a WorldHandle,
+    encoded: &'a ChunkCache,
     id: PlayerId,
     /// Where the client says it is. Only the world knows whether that is true.
     pose: Pose,
@@ -88,12 +89,13 @@ pub async fn run(
     connection: &mut Connection,
     config: &ServerConfig,
     world: &WorldHandle,
+    encoded: &ChunkCache,
     id: PlayerId,
     client: LoggedIn,
 ) -> Result<(), ConnectionError> {
     let name = client.profile.name.clone();
     info!(name, id = id.0, "joined");
-    let result = play(connection, config, world, id, client).await;
+    let result = play(connection, config, world, encoded, id, client).await;
     // If the world has stopped, there is nothing left to leave.
     let _ = world.send(id, PlayerEvent::Leave).await;
     let goodbye = match &result {
@@ -117,6 +119,7 @@ async fn play(
     connection: &mut Connection,
     config: &ServerConfig,
     world: &WorldHandle,
+    encoded: &ChunkCache,
     id: PlayerId,
     client: LoggedIn,
 ) -> Result<(), ConnectionError> {
@@ -141,6 +144,7 @@ async fn play(
     let mut session = Session {
         connection,
         world,
+        encoded,
         id,
         pose,
         corrections: 0,
@@ -156,23 +160,21 @@ async fn play(
     };
     let capacity = config.max_connections;
     entry::send(&mut session, profile, bounds, view_distance, capacity)?;
-    for update in first {
-        session.handle_update(update).await?;
-    }
-    session.request_chunks().await?;
+    session.handle_updates(first).await?;
     session.connection.flush().await?;
 
     let period = config.keep_alive_interval;
     let mut keep_alive = interval_at(Instant::now() + period, period);
     keep_alive.set_missed_tick_behavior(MissedTickBehavior::Delay);
+    let mut chunk_clock = interval(world.tick_length());
+    chunk_clock.set_missed_tick_behavior(MissedTickBehavior::Delay);
     loop {
         tokio::select! {
             frame = session.connection.read_frame() => session.handle_frame(&frame?).await?,
             tick = updates.recv() => {
-                for update in tick.ok_or(ConnectionError::Removed)? {
-                    session.handle_update(update).await?;
-                }
+                session.handle_updates(tick.ok_or(ConnectionError::Removed)?).await?;
             }
+            _ = chunk_clock.tick() => session.request_chunks().await?,
             _ = keep_alive.tick() => session.keep_alive()?,
         }
         session.connection.flush().await?;
@@ -232,7 +234,7 @@ impl Session<'_> {
             }
             ServerboundGamePacket::ChunkBatchReceived(packet) => {
                 self.chunks.acknowledged(packet.desired_chunks_per_tick);
-                self.request_chunks().await
+                Ok(())
             }
             ServerboundGamePacket::ClientInformation(packet) => {
                 self.resize_view(packet.information.view_distance).await
@@ -321,8 +323,7 @@ impl Session<'_> {
             z: center.z,
         })?;
         let dropped = self.chunks.recenter(center);
-        self.unload(dropped).await?;
-        self.request_chunks().await
+        self.unload(dropped).await
     }
 
     async fn resize_view(&mut self, requested: u8) -> Result<(), ConnectionError> {
@@ -331,8 +332,7 @@ impl Session<'_> {
             radius: view_distance.into(),
         })?;
         let dropped = self.chunks.resize(view_distance);
-        self.unload(dropped).await?;
-        self.request_chunks().await
+        self.unload(dropped).await
     }
 
     async fn unload(&mut self, chunks: Vec<ChunkPos>) -> Result<(), ConnectionError> {
@@ -346,7 +346,7 @@ impl Session<'_> {
     }
 
     async fn request_chunks(&mut self) -> Result<(), ConnectionError> {
-        for chunk in self.chunks.next_batch() {
+        for chunk in self.chunks.next_requests() {
             self.act(Action::Watch(chunk)).await?;
         }
         Ok(())
@@ -372,10 +372,38 @@ impl Session<'_> {
         Ok(self.act(action).await?)
     }
 
+    /// Takes what happened in one tick. Its chunks make up one batch.
+    async fn handle_updates(
+        &mut self,
+        updates: impl IntoIterator<Item = WorldUpdate>,
+    ) -> Result<(), ConnectionError> {
+        let mut batch_size = 0;
+        for update in updates {
+            let WorldUpdate::Chunk(chunk) = update else {
+                self.handle_update(update).await?;
+                continue;
+            };
+            if self.chunks.arrived(chunk.pos) {
+                if batch_size == 0 {
+                    self.connection.queue(ClientboundChunkBatchStart)?;
+                }
+                self.connection
+                    .queue_encoded(&self.encoded.packet(&chunk)?)?;
+                batch_size += 1;
+            }
+        }
+        if batch_size > 0 {
+            self.connection
+                .queue(ClientboundChunkBatchFinished { batch_size })?;
+            self.chunks.sent_batch();
+        }
+        Ok(())
+    }
+
     async fn handle_update(&mut self, update: WorldUpdate) -> Result<(), ConnectionError> {
         match update {
-            // Sent only once, and taken before this loop starts.
-            WorldUpdate::Joined { .. } => Ok(()),
+            // The first is sent only once and taken on joining, and `handle_updates` takes the second.
+            WorldUpdate::Joined { .. } | WorldUpdate::Chunk(_) => Ok(()),
             WorldUpdate::Shard(shard) => {
                 self.shard = Some(shard);
                 self.show_shard()
@@ -385,13 +413,9 @@ impl Session<'_> {
                 self.teleport(pose)?;
                 self.follow_player().await
             }
-            WorldUpdate::Chunk(chunk) => {
-                let arrival = self.chunks.arrived(chunk.pos);
-                self.continue_batch(&arrival, Some(&chunk)).await
-            }
             WorldUpdate::ChunkRefused(chunk) => {
-                let arrival = self.chunks.refused(chunk);
-                self.continue_batch(&arrival, None).await
+                self.chunks.refused(chunk);
+                Ok(())
             }
             WorldUpdate::BlockChanged { pos, state } => {
                 if !self.chunks.is_loaded(pos.chunk()) {
@@ -452,27 +476,6 @@ impl Session<'_> {
             },
             relative: RelativeMovements::all_absolute(),
         })
-    }
-
-    async fn continue_batch(
-        &mut self,
-        arrival: &Arrival,
-        chunk: Option<&ChunkSnapshot>,
-    ) -> Result<(), ConnectionError> {
-        if arrival.starts_batch {
-            self.connection.queue(ClientboundChunkBatchStart)?;
-        }
-        if let Some(chunk) = chunk.filter(|_| arrival.wanted) {
-            let biome = registries::plains_id();
-            self.connection
-                .queue(chunk_encoding::encode(chunk, biome))?;
-        }
-        if let Some(batch_size) = arrival.finishes_batch {
-            self.connection
-                .queue(ClientboundChunkBatchFinished { batch_size })?;
-        }
-        // The client only answers batches that had chunks in them, so go on without it otherwise.
-        self.request_chunks().await
     }
 
     fn show(&mut self, id: PlayerId, profile: Profile, pose: &Pose) -> Result<(), ConnectionError> {

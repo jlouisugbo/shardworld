@@ -218,7 +218,7 @@ fn a_server_killed_while_saving_leaves_whole_chunks() {
                 }
                 ChunkSnapshot {
                     pos: chunk.pos,
-                    sections: chunk.sections().to_vec(),
+                    sections: chunk.shared_sections(),
                 }
             });
             batches.blocking_send(chunks.collect()).unwrap();

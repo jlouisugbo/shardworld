@@ -2944,6 +2944,7 @@ dependencies = [
  "azalea-registry",
  "bytes",
  "clap",
+ "flate2",
  "indexmap",
  "serde_json",
  "sw-core",

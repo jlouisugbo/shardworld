@@ -24,7 +24,7 @@ fn config(grid: i32) -> ValidatedConfig {
 fn snapshot(chunk: &Chunk) -> ChunkSnapshot {
     ChunkSnapshot {
         pos: chunk.pos,
-        sections: chunk.sections().to_vec(),
+        sections: chunk.shared_sections(),
     }
 }
 
@@ -62,7 +62,7 @@ fn only_state(dir: &TempDir) -> BlockState {
 
 fn assert_same_blocks(a: &ChunkSnapshot, b: &ChunkSnapshot) {
     assert_eq!((a.pos, a.sections.len()), (b.pos, b.sections.len()));
-    for (a, b) in a.sections.iter().zip(&b.sections) {
+    for (a, b) in a.sections.iter().zip(&*b.sections) {
         for i in 0..4096 {
             let (x, y, z) = (i % 16, i / 256, i / 16 % 16);
             let (x, y, z) = (x as u8, y as u8, z as u8);

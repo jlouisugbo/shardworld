@@ -66,7 +66,6 @@ branch `archive/full-simulator`.
 - [J1] Creative mode with noon fixed - no survival systems needed.
 - [J1] Generate flat chunks on demand and keep only changed ones - the full 288 x 288 chunks would take gigabytes.
 - [J1] Compute sky light per column - exact for the flat world, too dark under overhangs; real light propagation can come with real terrain.
-- [J1] No compression - the server is for loopback and private networks, and it can be added in `Connection` alone.
 - [J2] A tick has three steps with a barrier after each: players' inputs, block changes and chunk requests, then views and handoffs - a transfer is only ever pending between two ticks, so input is routed after it arrived and never meets a player in transit.
 - [J2] Block requests for the player's own shard and for others take the same path and run in the same tick - what players see does not depend on where the borders are, and a test compares it with a single shard. P5's one-tick delay would only matter between processes.
 - [J2] Within a tick all moves come before all block changes, and block changes take effect in the order of the inputs - both are the same on every shard. So a block is refused where a player ends up in that tick, even if the placing was sent first.
@@ -98,10 +97,22 @@ branch `archive/full-simulator`.
 - [J4] XXH3 as the checksum - it is fast and well known. It is there for accidents; decoding checks everything again, so a forged file is refused or loads as some chunk.
 - [J4] The server refuses to start with a file it cannot load, also one that does not fit the configured world - going on would generate the chunk again and overwrite what was built there.
 - [J4] The lock is on the directory itself, with `File::try_lock` - the system releases it when a process dies, so no stale lock file can keep a server from starting.
-- [J4] `Cluster::take_unsaved` copies changed chunks and the saving thread owns them until they are on disk - a failed save then needs nothing from the tick thread, and `sw-shard` stays free of files and clocks. Newer copies replace older ones that wait.
-- [J4] The tick thread hands over at most 256 chunks at once, and nothing while another batch waits - copying 256 took 0.6 to 2.9 ms of the 50 ms tick and saving them 2 s, in ten rounds on a laptop with load average above 30.
+- [J4] `Cluster::take_unsaved` hands out snapshots of changed chunks and the saving thread owns them until they are on disk - a failed save then needs nothing from the tick thread, and `sw-shard` stays free of files and clocks. Newer copies replace older ones that wait.
+- [J4] The tick thread hands over at most 256 chunks at once, and nothing while another batch waits - a snapshot is only a pointer, but a chunk that changes again before it is on disk must be copied. Saving 256 took 2 s on a laptop with load average above 30.
 - [J4] After a shard fails, chunks that were not handed over yet are not saved - they may be half-ticked. At most that loses what a crash loses.
 - [J4] `tempfile` for tests in `minecraft/` - nothing that ships depends on it.
+- [J4] A chunk's sections are one `Arc<[Section]>`, copied by the next change only if a snapshot still holds them, and a snapshot is a second pointer to them - copying and generating chunks took nearly all of a tick in which many players load chunks.
+- [J4] Untouched chunks share their blocks: there is one kind for every set of sides with a shard border and one outside the world, each generated when first needed. At most 17 kinds of about 50 KB, kept for good.
+- [J4] No chunk is generated or encoded for the world on other threads - with shared blocks, answering a request takes under 1 µs.
+- [J4] Connections share encoded chunk packets, found by the address of the sections, and write the position into a copy. Sections behind an `Arc` never change, and the cache holds a `Weak` to them so that the address is not reused, so an old packet cannot be found for new blocks.
+- [J4] The cache holds 16 MB of packets, about 2300 flat chunks, and forgets the oldest first. Each entry also keeps the emptied allocation of its sections, 1 to 2 KB.
+- [J4] Connections ask for chunks once per tick at the rate the client reported, with up to 10 batches unacknowledged, like the official server - before, the next batch waited for the last to be acknowledged, so 150 ms of latency left holes next to a player at top speed. This replaces the J3 rule for batches without chunks.
+- [J4] The chunks that arrive in one tick are one batch - the client only needs to know where a batch starts and ends, and this needs no bookkeeping of which request belongs to which batch.
+- [J4] With 32 players who each load 64 chunks per tick, the most the protocol allows, a tick takes 0.7 ms instead of 18 (median), and 0.9 to 2.1 ms instead of 26 to 54 at worst - `cargo bench -p sw-shard --bench chunks`, four runs each in turn on a 10-core laptop. In a fifth, with a load average of 34, the worst was 11 ms instead of 431. Encoding a chunk takes 28 µs, and 0.1 µs when it is known.
+- [J4] `MAX_EVENTS_PER_TICK` stays - when 32 clients load their whole view again and again in step it limits them to about 700 chunks per second each, and players who fly need 115.
+- [J5] Packets from 256 bytes up are compressed with zlib at its fastest level - the threshold is the official server's default. The cache keeps packets uncompressed, because the position inside differs, and each connection compresses its own.
+- [J5] The limit on a client's packets holds before and after decompression - a few hundred bytes can claim to be megabytes.
+- [J5] Tick times are logged every 200 ticks at the debug level - they are for measuring, and a server nobody measures should not fill its log.
 
 ## Simulator removed
 

@@ -28,6 +28,13 @@ struct Args {
     /// The directory that keeps what players build. It is created if it is not there.
     #[arg(long, default_value = concat!(env!("CARGO_MANIFEST_DIR"), "/data/world"))]
     world: PathBuf,
+    /// How many players can be on at once.
+    #[arg(
+        long,
+        default_value_t = ServerConfig::default().max_connections as u16,
+        value_parser = clap::value_parser!(u16).range(1..)
+    )]
+    max_players: u16,
 }
 
 #[tokio::main]
@@ -40,6 +47,7 @@ async fn main() -> anyhow::Result<()> {
     let world_config = Config::from_toml_str(&toml)?.validate()?;
     let config = ServerConfig {
         listen: args.listen,
+        max_connections: args.max_players.into(),
         ..ServerConfig::default()
     };
 

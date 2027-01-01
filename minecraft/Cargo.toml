@@ -25,6 +25,7 @@ azalea-registry = { version = "=0.18.0", default-features = false }
 anyhow = "1"
 bytes = "1"
 clap = { version = "4", features = ["derive"] }
+flate2 = "1"
 indexmap = "2"
 serde_json = "1"
 thiserror = "2"
