@@ -22,6 +22,10 @@ const BLOCK_REACH: f64 = 7.0;
 const EYE_HEIGHT: f64 = 1.62;
 /// A client may ask for chunks this much further away than it can need.
 const VIEW_MARGIN: i32 = 1;
+/// A client holding a button changes a block every four or five ticks, and a person who clicks fast
+/// about one per tick. This is a second of that with both mouse buttons, since a network stall delivers
+/// it all at once.
+pub(crate) const MAX_EDITS_PER_TICK: usize = 40;
 
 #[derive(Debug, PartialEq, Eq)]
 pub struct ChunkSnapshot {
@@ -80,14 +84,15 @@ pub(crate) struct Applied {
 }
 
 pub(crate) struct Served {
-    /// The edits that took effect.
+    /// The last edit that took effect at each position.
     pub changes: Vec<Edit>,
     pub snapshots: Vec<(Watch, ChunkSnapshot)>,
 }
 
 #[derive(Default)]
 pub(crate) struct Shown {
-    pub updates: Vec<(PlayerId, Update)>,
+    /// Only players with any, each once.
+    pub updates: Vec<(PlayerId, Vec<Update>)>,
     pub transfers: Vec<Transfer>,
 }
 
@@ -173,7 +178,10 @@ impl Shard {
                         sequence,
                     } => {
                         player.news.requests.push(sequence);
-                        if can_reach(&player.pose, pos) && is_in_world(pos, ctx.cfg) {
+                        if player.news.requests.len() <= MAX_EDITS_PER_TICK
+                            && can_reach(&player.pose, pos)
+                            && is_in_world(pos, ctx.cfg)
+                        {
                             applied.edits.push(Edit { order, pos, state });
                         }
                     }
@@ -254,13 +262,13 @@ impl Shard {
         )
         .expect("both chunk lists come from sorted maps");
         let outputs = tick_islands(&mut self.chunks, &self.plan, ctx.mode, |island, chunks| {
-            let mut changed = Vec::new();
+            let mut changed = BTreeMap::new();
             for &pos in &island.active {
                 let chunk = chunks.get_mut(pos).expect("active chunks are loaded");
                 for &Edit { order, pos, state } in &pending[&pos] {
-                    if allows(chunk, pos, state, players) {
+                    if chunk.get(pos) != state && allows(chunk, pos, state, players) {
                         chunk.set(pos, state);
-                        changed.push(Edit { order, pos, state });
+                        changed.insert(pos, Edit { order, pos, state });
                     }
                 }
             }
@@ -269,7 +277,7 @@ impl Shard {
         .expect("the plan was just built for these chunks");
         let mut changes = Vec::new();
         for output in outputs {
-            changes.extend(output?);
+            changes.extend(output?.into_values());
         }
 
         let changed: BTreeSet<ChunkPos> = changes.iter().map(|edit| edit.pos.chunk()).collect();
@@ -297,7 +305,8 @@ impl Shard {
             update(&mut self.players, id, |player| {
                 let news = std::mem::take(&mut player.news);
                 let chunks = snapshots.remove(&id).unwrap_or_default();
-                let mut send = |update| shown.updates.push((id, update));
+                let mut updates = Vec::new();
+                let mut send = |update| updates.push(update);
                 if player.announced.is_none() {
                     send(Update::Joined {
                         pose: player.pose,
@@ -320,6 +329,9 @@ impl Shard {
                     send(Update::BlockRequestDone { sequence });
                 }
                 show_players(id, player, players, &mut send);
+                if !updates.is_empty() {
+                    shown.updates.push((id, updates));
+                }
 
                 handoff = self::handoff(id, player, self.id, news.teleported, ctx);
                 if handoff.is_some() {

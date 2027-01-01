@@ -9,8 +9,8 @@
 //!
 //! So nobody is between shards while inputs, blocks or views are handled. Every block change of a
 //! tick comes after every move of that tick, on all shards. When several players change the same
-//! block in one tick, their inputs take effect in the order given to [`Cluster::tick`]. None of this
-//! depends on where the borders are, so players cannot tell.
+//! block in one tick, their inputs take effect in the order given to [`Cluster::tick`], and everyone
+//! is told only the last state. None of this depends on where the borders are, so players cannot tell.
 
 #[cfg(test)]
 mod tests;
@@ -50,8 +50,8 @@ pub struct Handoff {
 
 #[derive(Debug, Default, PartialEq)]
 pub struct TickReport {
-    /// In order for each player.
-    pub updates: Vec<(PlayerId, Update)>,
+    /// Only players with any, each once. Their updates are in order.
+    pub updates: Vec<(PlayerId, Vec<Update>)>,
     /// Sent in this tick. The new shard takes over at the start of the next one.
     pub handoffs: Vec<Handoff>,
 }

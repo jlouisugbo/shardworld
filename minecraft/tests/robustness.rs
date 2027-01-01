@@ -6,24 +6,39 @@ use std::collections::BTreeSet;
 use std::io::Cursor;
 use std::time::Duration;
 
+use azalea::prelude::*;
 use azalea_buf::Ctx;
-use azalea_core::position::Vec3;
+use azalea_core::direction::Direction;
+use azalea_core::position::{BlockPos, Vec3};
 use azalea_protocol::common::movements::MoveFlags;
 use azalea_protocol::packets::Packet;
 use azalea_protocol::packets::common::s_keep_alive::ServerboundKeepAlive;
 use azalea_protocol::packets::game::s_accept_teleportation::ServerboundAcceptTeleportation;
 use azalea_protocol::packets::game::s_chunk_batch_received::ServerboundChunkBatchReceived;
+use azalea_protocol::packets::game::s_interact::InteractionHand;
 use azalea_protocol::packets::game::s_move_player_pos::ServerboundMovePlayerPos;
+use azalea_protocol::packets::game::s_player_action::{Action, ServerboundPlayerAction};
+use azalea_protocol::packets::game::s_set_creative_mode_slot::{
+    ServerboundSetCreativeModeSlot, UntrustedItemStack,
+};
+use azalea_protocol::packets::game::s_use_item_on::{BlockHit, ServerboundUseItemOn};
 use azalea_protocol::packets::game::{ClientboundGamePacket, ServerboundGamePacket};
 use azalea_protocol::read::deserialize_packet;
 use azalea_protocol::write::serialize_packet;
 use azalea_registry::holder::default::VANILLA_SYNCHRONIZED_REGISTRIES;
 
+use azalea_registry::item::ItemStackData;
+use common::bot::Bot;
 use common::{TestServer, handshake, join_by_hand, login_start, read_frame, test_config};
 use sw_minecraft::config::ServerConfig;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
+use tokio::runtime::Runtime;
 use tokio::time::{sleep, timeout};
+
+const SPAMMERS: i32 = 28;
+/// Just below the number of frames per second at which a client is cut off.
+const SPAM_FRAMES: u32 = 480;
 
 /// Sends `bytes` and waits for the server to hang up.
 async fn is_cut_off(server: &TestServer, bytes: &[u8]) -> bool {
@@ -179,4 +194,111 @@ async fn claiming_to_be_far_away_gives_chunks_around_the_real_place_only() {
         .await
         .expect("no holes should stay in the view");
     server.stop().await;
+}
+
+/// As much as a client may send, all at once: breaks and places the same few blocks.
+fn block_spam(seat: i32) -> Vec<u8> {
+    let mut burst = Vec::new();
+    for seq in 0..SPAM_FRAMES / 2 {
+        let ground = BlockPos::new(1563 + seat % 4, -61, 2303 + seat / 4);
+        put(
+            &mut burst,
+            ServerboundPlayerAction {
+                action: Action::StartDestroyBlock,
+                pos: ground.up(1),
+                direction: Direction::Up,
+                seq,
+            },
+        );
+        put(
+            &mut burst,
+            ServerboundUseItemOn {
+                hand: InteractionHand::MainHand,
+                block_hit: BlockHit {
+                    block_pos: ground,
+                    direction: Direction::Up,
+                    location: ground.center(),
+                    inside: false,
+                    world_border: false,
+                },
+                seq,
+            },
+        );
+    }
+    burst
+}
+
+#[tokio::test(flavor = "local")]
+async fn block_spam_does_not_disturb_an_honest_player() {
+    // On several threads, as in reality: connections then refill the world's inbox while it is read.
+    let threads = Runtime::new().unwrap();
+    let config = ServerConfig {
+        // The spammers do not answer.
+        keep_alive_interval: Duration::from_secs(60),
+        ..test_config()
+    };
+    let server = threads.spawn(TestServer::start(config)).await.unwrap();
+    let mut honest = Bot::join(&server, "Honest").await;
+    let mut spammers = Vec::new();
+    for seat in 0..SPAMMERS {
+        let stream = join_by_hand(&server, &format!("Spammer{seat}")).await;
+        let (mut reading, mut writing) = stream.into_split();
+        tokio::spawn(async move { tokio::io::copy(&mut reading, &mut tokio::io::sink()).await });
+        let mut stone = Vec::new();
+        put(
+            &mut stone,
+            ServerboundSetCreativeModeSlot {
+                slot_num: 36,
+                item_stack: UntrustedItemStack::Present(ItemStackData::from(ItemKind::Stone)),
+            },
+        );
+        writing.write_all(&stone).await.unwrap();
+        spammers.push((writing, block_spam(seat)));
+    }
+    sleep(Duration::from_secs(1)).await;
+
+    for round in 1..=5 {
+        for (writing, burst) in &mut spammers {
+            // Whether the server hung up on one is checked at the end.
+            let _ = writing.write_all(burst).await;
+        }
+        let next_burst = sleep(Duration::from_millis(1100));
+        honest.break_block(BlockPos::new(1558, -61, 2301 + round), round as u32);
+        honest
+            .expect_packet("an answer amid the spam", |packet| {
+                matches!(packet, ClientboundGamePacket::BlockChangedAck(ack) if ack.seq == round as u32)
+            })
+            .await;
+        next_burst.await;
+    }
+    while let Ok(event) = honest.events.try_recv() {
+        let Event::Disconnect(reason) = event else {
+            continue;
+        };
+        panic!("the honest player was removed: {reason:?}");
+    }
+    let online = format!(r#""online":{}"#, SPAMMERS + 1);
+    assert!(
+        server.status().await.contains(&online),
+        "nobody was removed"
+    );
+
+    // Someone who joins now is sent the blocks as they are.
+    let witness = Bot::join(&server, "Witness").await;
+    let blocks = |bot: &Bot| {
+        let columns = (1556..1568).flat_map(|x| (2300..2308).map(move |z| (x, z)));
+        columns
+            .flat_map(|(x, z)| [-61, -60].map(|y| bot.block(x, y, z)))
+            .collect::<Vec<_>>()
+    };
+    honest
+        .wait_until("the right blocks", |honest| {
+            blocks(honest) == blocks(&witness)
+        })
+        .await;
+    for round in 1..=5 {
+        assert_eq!(honest.block(1558, -61, 2301 + round), Some(BlockKind::Air));
+    }
+    server.stop().await;
+    threads.shutdown_background();
 }

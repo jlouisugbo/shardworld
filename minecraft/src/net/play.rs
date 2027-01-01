@@ -3,6 +3,7 @@
 mod entry;
 
 use std::io::Cursor;
+use std::time::Duration;
 
 use azalea_buf::{AzBuf, AzBufVar, BufReadError};
 use azalea_core::delta::LpVec3;
@@ -49,8 +50,9 @@ use crate::config::ServerConfig;
 use crate::world::{Action, ChunkSnapshot, PlayerEvent, PlayerId, Pose, Profile, WorldHandle};
 use crate::world::{WorldStopped, WorldUpdate};
 
-const UPDATE_QUEUE: usize = 1024;
-const UPDATES_PER_FLUSH: usize = 64;
+/// How much longer than the write timeout a client may lag behind the world, so that a client that has
+/// stopped reading is told so, and one that reads too slowly is removed a little later.
+const SPARE_BACKLOG: Duration = Duration::from_secs(1);
 /// The id of the packet that [`creative_slot`] reads.
 const SET_CREATIVE_SLOT: u8 = 57;
 const MIN_VIEW_DISTANCE: u8 = 2;
@@ -118,18 +120,19 @@ async fn play(
     id: PlayerId,
     client: LoggedIn,
 ) -> Result<(), ConnectionError> {
-    let (sender, mut updates) = mpsc::channel(UPDATE_QUEUE);
+    let (sender, mut updates) = mpsc::channel(world.ticks_in(config.write_timeout + SPARE_BACKLOG));
     let profile = client.profile.clone();
     let join = PlayerEvent::Join {
         profile: client.profile,
         updates: sender,
     };
     world.send(id, join).await?;
+    let mut first = updates.recv().await.unwrap_or_default().into_iter();
     let Some(WorldUpdate::Joined {
         pose,
         bounds,
         view_distance: max_view_distance,
-    }) = updates.recv().await
+    }) = first.next()
     else {
         return Err(ConnectionError::Removed);
     };
@@ -153,21 +156,20 @@ async fn play(
     };
     let capacity = config.max_connections;
     entry::send(&mut session, profile, bounds, view_distance, capacity)?;
+    for update in first {
+        session.handle_update(update).await?;
+    }
     session.request_chunks().await?;
     session.connection.flush().await?;
 
     let period = config.keep_alive_interval;
     let mut keep_alive = interval_at(Instant::now() + period, period);
     keep_alive.set_missed_tick_behavior(MissedTickBehavior::Delay);
-    let mut batch = Vec::with_capacity(UPDATES_PER_FLUSH);
     loop {
         tokio::select! {
             frame = session.connection.read_frame() => session.handle_frame(&frame?).await?,
-            received = updates.recv_many(&mut batch, UPDATES_PER_FLUSH) => {
-                if received == 0 {
-                    return Err(ConnectionError::Removed);
-                }
-                for update in batch.drain(..) {
+            tick = updates.recv() => {
+                for update in tick.ok_or(ConnectionError::Removed)? {
                     session.handle_update(update).await?;
                 }
             }

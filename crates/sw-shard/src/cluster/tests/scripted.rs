@@ -14,9 +14,12 @@ use crate::cluster::{Cluster, Input, Place, TickReport};
 use crate::flat;
 use crate::movement::Pose;
 use crate::player::{Action, PlayerId, Update, view_radius};
+use crate::shard::MAX_EDITS_PER_TICK;
 
 const TICKS: u64 = 300;
 const SCRIPTS: u64 = 6;
+/// Block changes at once, now and then. More than are allowed, and often of the same block.
+const SPAM: usize = 3 * MAX_EDITS_PER_TICK;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Role {
@@ -94,6 +97,9 @@ impl Client {
             if self.role == Role::Builder || below(rng, 8) == 0 {
                 actions.push(self.change_block(&pose, rng));
             }
+        }
+        if below(rng, 40) == 0 {
+            actions.extend((0..SPAM).map(|_| self.change_block(&pose, rng)));
         }
         if below(rng, 40) == 0 {
             // Faster than allowed, in steps that are fine one by one.
@@ -246,9 +252,11 @@ fn step(from: DVec3, to: DVec3) -> DVec3 {
 /// The updates for each player, without the only ones that tell where the borders are.
 fn without_shards(report: &TickReport) -> BTreeMap<PlayerId, Vec<&Update>> {
     let mut told: BTreeMap<_, Vec<_>> = BTreeMap::new();
-    for (id, update) in &report.updates {
-        if !matches!(update, Update::Shard(_)) {
-            told.entry(*id).or_default().push(update);
+    for (id, updates) in &report.updates {
+        for update in updates {
+            if !matches!(update, Update::Shard(_)) {
+                told.entry(*id).or_default().push(update);
+            }
         }
     }
     told
@@ -330,14 +338,16 @@ impl Script {
     }
 
     fn hear(&mut self, report: &TickReport) {
-        for (id, update) in &report.updates {
-            self.clients
-                .get_mut(id)
-                .expect("only to those here")
-                .hear(update);
-            if let Update::BlockChanged { pos, .. } = update {
-                self.changed.insert(*pos);
+        for (id, updates) in &report.updates {
+            let client = self.clients.get_mut(id).expect("only to those here");
+            let mut changed = BTreeSet::new();
+            for update in updates {
+                client.hear(update);
+                if let Update::BlockChanged { pos, .. } = update {
+                    assert!(changed.insert(*pos), "{pos:?} changed twice in a tick");
+                }
             }
+            self.changed.extend(changed);
         }
     }
 
@@ -478,10 +488,12 @@ fn run(layout: LayoutKind, seed: u64, pools: &[ThreadPool], cover: &mut Coverage
             let (from, to) = (handoff.from.0, handoff.to.0);
             cover.diagonal += usize::from(from.abs_diff(to) == 4 || from.abs_diff(to) == 2);
         }
-        for (id, update) in &report.updates {
-            if let Update::BlockChanged { pos, .. } = update {
-                let owner = cluster.cfg.layout().shard_of(pos.chunk());
-                cover.changes_across += usize::from(owner != cluster.homes.get(id).copied());
+        for (id, updates) in &report.updates {
+            for update in updates {
+                if let Update::BlockChanged { pos, .. } = update {
+                    let owner = cluster.cfg.layout().shard_of(pos.chunk());
+                    cover.changes_across += usize::from(owner != cluster.homes.get(id).copied());
+                }
             }
         }
         script.check_views(cluster, cover);

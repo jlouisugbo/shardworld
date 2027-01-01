@@ -82,7 +82,7 @@ fn measure(players: u32, mode: Mode) {
     let mut walkers: Vec<Walker> = report
         .updates
         .iter()
-        .filter_map(|(id, update)| match update {
+        .filter_map(|(id, updates)| match &updates[0] {
             Update::Joined { pose, .. } => Some(Walker {
                 id: *id,
                 pose: *pose,

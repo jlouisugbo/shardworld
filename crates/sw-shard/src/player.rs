@@ -48,6 +48,7 @@ pub enum Action {
     Watch(ChunkPos),
     Unwatch(ChunkPos),
     /// Breaks a block by setting air, or places one where a replaceable block and no player is.
+    /// Refused beyond a number per player and tick that no real client reaches.
     /// Answered with [`Update::BlockRequestDone`], whether or not the block changed.
     SetBlock {
         pos: BlockPos,
@@ -74,6 +75,7 @@ pub enum Update {
     Chunk(ChunkSnapshot),
     /// The chunk is too far from where the player is, and is not watched.
     ChunkRefused(ChunkPos),
+    /// At most one for each position and tick, with the state at its end.
     BlockChanged {
         pos: BlockPos,
         state: BlockState,

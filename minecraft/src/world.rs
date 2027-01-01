@@ -1,8 +1,9 @@
 //! The boundary between connections and the world.
 //!
 //! One thread owns the [`Cluster`] and ticks it. Connections send it [`PlayerEvent`]s, and each gets
-//! its own bounded channel of [`WorldUpdate`]s back. The world never waits for a connection: a player
-//! whose channel is full is removed, which closes the channel.
+//! its own bounded channel back, with one message of [`WorldUpdate`]s per tick. The world never waits
+//! for a connection: a player whose channel is full is removed, which closes the channel. Since it
+//! counts ticks, nothing that others do in a tick can fill it.
 
 use std::collections::BTreeMap;
 use std::mem;
@@ -24,7 +25,7 @@ pub enum PlayerEvent {
     /// Answered with [`WorldUpdate::Joined`]. A player with the same uuid is removed first.
     Join {
         profile: Profile,
-        updates: mpsc::Sender<WorldUpdate>,
+        updates: mpsc::Sender<Vec<WorldUpdate>>,
     },
     Leave,
     Act(Action),
@@ -37,6 +38,7 @@ pub struct WorldStopped;
 #[derive(Clone, Debug)]
 pub struct WorldHandle {
     events: mpsc::Sender<(PlayerId, PlayerEvent)>,
+    tick_length: Duration,
 }
 
 impl WorldHandle {
@@ -46,10 +48,18 @@ impl WorldHandle {
             .await
             .map_err(|_| WorldStopped)
     }
+
+    /// How many messages a player gets within `time`, at most.
+    pub fn ticks_in(&self, time: Duration) -> usize {
+        time.div_duration_f64(self.tick_length).ceil() as usize
+    }
 }
 
 const EVENT_QUEUE: usize = 1024;
 /// Keeps a flood of events from making a tick endless. The rest waits for the next tick.
+///
+/// Players get fair shares of this without counting: a connection waits until its event is in the
+/// queue before it reads on, and those who wait take turns.
 const MAX_EVENTS_PER_TICK: usize = 4 * EVENT_QUEUE;
 /// Ticks that are late by more than this are skipped rather than made up for.
 const MAX_LAG: Duration = Duration::from_secs(1);
@@ -64,7 +74,7 @@ pub struct World {
 
 struct Session {
     profile: Profile,
-    updates: mpsc::Sender<WorldUpdate>,
+    updates: mpsc::Sender<Vec<WorldUpdate>>,
 }
 
 /// The thread that runs a world. The world stops if this is dropped.
@@ -103,8 +113,12 @@ impl World {
     pub fn spawn(self) -> (WorldHandle, WorldTask) {
         let (events, inbox) = mpsc::channel(EVENT_QUEUE);
         let (stop, stopped) = oneshot::channel();
+        let handle = WorldHandle {
+            events,
+            tick_length: self.tick_length,
+        };
         let thread = tokio::task::spawn_blocking(move || self.run(inbox, stopped));
-        (WorldHandle { events }, WorldTask { stop, thread })
+        (handle, WorldTask { stop, thread })
     }
 
     fn run(
@@ -171,9 +185,9 @@ impl World {
 
         let (cluster, report) = self.cluster.tick(inputs)?;
         self.cluster = cluster;
-        for (id, update) in report.updates {
+        for (id, updates) in report.updates {
             if let Some(session) = self.sessions.get(&id)
-                && session.updates.try_send(update).is_err()
+                && session.updates.try_send(updates).is_err()
             {
                 self.sessions.remove(&id);
                 self.lost.push(id);
@@ -225,7 +239,7 @@ mod tests {
             self.send(id, PlayerEvent::Act(action));
         }
 
-        fn join(&mut self, id: PlayerId, queue: usize) -> mpsc::Receiver<WorldUpdate> {
+        fn join(&mut self, id: PlayerId, queue: usize) -> mpsc::Receiver<Vec<WorldUpdate>> {
             self.join_as(id, id.0.into(), queue)
         }
 
@@ -234,7 +248,7 @@ mod tests {
             id: PlayerId,
             uuid: u128,
             queue: usize,
-        ) -> mpsc::Receiver<WorldUpdate> {
+        ) -> mpsc::Receiver<Vec<WorldUpdate>> {
             let (updates, receiver) = mpsc::channel(queue);
             let profile = Profile {
                 uuid: Uuid::from_u128(uuid),
@@ -255,21 +269,26 @@ mod tests {
         }
     }
 
-    fn drain(updates: &mut mpsc::Receiver<WorldUpdate>) -> Vec<WorldUpdate> {
-        std::iter::from_fn(|| updates.try_recv().ok()).collect()
+    fn drain(updates: &mut mpsc::Receiver<Vec<WorldUpdate>>) -> Vec<WorldUpdate> {
+        std::iter::from_fn(|| updates.try_recv().ok())
+            .flatten()
+            .collect()
     }
 
     #[test]
     fn a_player_who_does_not_keep_up_is_removed() {
         let mut world = TestWorld::new();
         let mut alice = world.join(ALICE, 100);
-        let mut bob = world.join(BOB, 3);
+        let mut bob = world.join(BOB, 1);
         world.act(ALICE, Action::Watch(SPAWN));
         world.act(BOB, Action::Watch(SPAWN));
         world.tick(Vec::new());
 
-        // Bob's queue held his joining, his shard and the chunk, but not the news that Alice is there.
-        assert_eq!(drain(&mut bob).len(), 3);
+        // Bob's queue held the tick in which he joined, but not the one that answered him.
+        assert!(matches!(
+            drain(&mut bob)[..],
+            [WorldUpdate::Joined { .. }, WorldUpdate::Shard(_)]
+        ));
         assert!(bob.is_closed());
         assert!(matches!(
             drain(&mut alice)[..],
@@ -344,6 +363,40 @@ mod tests {
                 "{x} {y}"
             );
         }
+    }
+
+    #[test]
+    fn block_spam_does_not_remove_anyone_else() {
+        let mut world = TestWorld::new();
+        let mut honest = world.join(ALICE, 16);
+        world.act(ALICE, Action::Watch(SPAWN));
+        let spammers: Vec<_> = (2..10).map(PlayerId).collect();
+        let _channels: Vec<_> = spammers.iter().map(|&id| world.join(id, 16)).collect();
+        drain(&mut honest);
+
+        let edit = |x, sequence, state| {
+            let pos = BlockPos::new(x, -60, 2304);
+            PlayerEvent::Act(Action::SetBlock {
+                pos,
+                state,
+                sequence,
+            })
+        };
+        let mut events = Vec::new();
+        for sequence in 0..480 {
+            let state = [BlockState::STONE, BlockState::AIR][sequence as usize % 2];
+            events.extend(spammers.iter().map(|&id| (id, edit(1562, sequence, state))));
+        }
+        events.push((ALICE, edit(1558, 7, BlockState::STONE)));
+        world.tick(events);
+
+        let told = drain(&mut honest);
+        assert!(!honest.is_closed());
+        let changes = told.iter();
+        let changes = changes.filter(|update| matches!(update, WorldUpdate::BlockChanged { .. }));
+        assert_eq!(changes.count(), 2);
+        let done = WorldUpdate::BlockRequestDone { sequence: 7 };
+        assert!(told.contains(&done));
     }
 
     #[test]

@@ -105,11 +105,12 @@ fn set(id: PlayerId, x: i32, y: i32, state: BlockState, sequence: u32) -> (Playe
 
 /// Everything told to `id`, apart from which shard they are in.
 fn told(report: crate::cluster::TickReport, id: PlayerId) -> Vec<Update> {
-    let updates = report.updates.into_iter();
-    updates
-        .filter(|(to, update)| *to == id && !matches!(update, Update::Shard(_)))
-        .map(|(_, update)| update)
-        .collect()
+    let mut updates = report.updates.into_iter();
+    let (_, mut told) = updates
+        .find(|(to, _)| *to == id)
+        .unwrap_or((id, Vec::new()));
+    told.retain(|update| !matches!(update, Update::Shard(_)));
+    told
 }
 
 #[test]
@@ -137,7 +138,8 @@ fn a_player_changes_shard_8_blocks_past_the_border_and_loses_nothing() {
         set(ALICE, 120, -61, BlockState::STONE, 2),
     ]);
     assert_eq!(world.place_of(ALICE), Place::Shard(WEST));
-    assert!(report.updates.contains(&(ALICE, Update::Shard(WEST))));
+    assert_eq!(report.updates[0].0, ALICE);
+    assert!(report.updates[0].1.contains(&Update::Shard(WEST)));
     assert_eq!(
         told(report, ALICE),
         [1, 2].map(|sequence| Update::BlockRequestDone { sequence })
@@ -212,10 +214,8 @@ fn of_two_players_who_want_the_same_block_the_first_input_wins() {
             Update::BlockChanged { pos, state },
             Update::BlockRequestDone { sequence: 7 },
         ];
-        let (for_alice, for_bob): (Vec<_>, Vec<_>) =
-            report.updates.into_iter().partition(|(id, _)| *id == ALICE);
-        for updates in [for_alice, for_bob] {
-            let updates: Vec<_> = updates.into_iter().map(|(_, update)| update).collect();
+        assert_eq!(report.updates.len(), 2);
+        for (_, updates) in report.updates {
             assert_eq!(updates, expected);
         }
         world.tick(vec![set(ALICE, pos.x, pos.y, BlockState::AIR, 8)]);
