@@ -3,6 +3,7 @@
 use std::collections::BTreeSet;
 
 use sw_core::{ChunkPos, ChunkRect};
+use sw_shard::view_radius;
 
 /// The official server's guess until the client reports what it can handle.
 const FIRST_BATCH: usize = 9;
@@ -43,7 +44,7 @@ impl ChunkStream {
     pub fn new(center: ChunkPos, view_distance: u8) -> Self {
         Self {
             center,
-            radius: radius(view_distance),
+            radius: view_radius(view_distance),
             watched: BTreeSet::new(),
             loaded: BTreeSet::new(),
             batch_size: FIRST_BATCH,
@@ -67,7 +68,7 @@ impl ChunkStream {
 
     /// Resizes the view and returns the chunks that are no longer in it.
     pub fn resize(&mut self, view_distance: u8) -> Vec<ChunkPos> {
-        self.radius = radius(view_distance);
+        self.radius = view_radius(view_distance);
         self.drop_out_of_view()
     }
 
@@ -141,6 +142,12 @@ impl ChunkStream {
         }
     }
 
+    /// The world will not send this chunk. It is asked for again if it is still in view.
+    pub fn refused(&mut self, chunk: ChunkPos) -> Arrival {
+        self.watched.remove(&chunk);
+        self.arrived(chunk)
+    }
+
     pub fn acknowledged(&mut self, chunks_per_tick: f32) {
         if self.batch == Batch::Unacknowledged {
             self.batch = Batch::Idle;
@@ -153,11 +160,6 @@ impl ChunkStream {
         let ChunkPos { x, z } = self.center;
         ChunkRect::new(x, z, x + 1, z + 1).expand(self.radius)
     }
-}
-
-/// The client only draws chunks whose neighbors it has, so it needs one more ring.
-fn radius(view_distance: u8) -> i32 {
-    i32::from(view_distance) + 1
 }
 
 #[cfg(test)]
@@ -229,6 +231,31 @@ mod tests {
             assert!(!arrival.wanted && arrival.finishes_batch.is_none());
         }
         assert!(!stream.next_batch().is_empty());
+    }
+
+    #[test]
+    fn refused_chunks_are_not_counted_and_asked_for_again() {
+        let mut stream = stream();
+        let batch = stream.next_batch();
+        let (refused, arriving) = batch.split_at(4);
+        for &chunk in refused {
+            let arrival = stream.refused(chunk);
+            assert!(!arrival.wanted && !arrival.starts_batch);
+        }
+        let finished = arriving.iter().map(|&chunk| stream.arrived(chunk));
+        assert_eq!(finished.last().unwrap().finishes_batch, Some(5));
+        stream.acknowledged(5.0);
+        assert_eq!(stream.next_batch()[..4], *refused);
+    }
+
+    #[test]
+    fn a_batch_refused_completely_does_not_block_the_next() {
+        let mut stream = stream();
+        let batch = stream.next_batch();
+        for &chunk in &batch {
+            assert!(stream.refused(chunk).finishes_batch.is_none());
+        }
+        assert_eq!(stream.next_batch(), batch);
     }
 
     #[test]

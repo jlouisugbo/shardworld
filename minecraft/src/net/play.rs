@@ -26,27 +26,28 @@ use azalea_protocol::packets::game::c_player_position::ClientboundPlayerPosition
 use azalea_protocol::packets::game::c_pong_response::ClientboundPongResponse;
 use azalea_protocol::packets::game::c_remove_entities::ClientboundRemoveEntities;
 use azalea_protocol::packets::game::c_rotate_head::ClientboundRotateHead;
+use azalea_protocol::packets::game::c_set_action_bar_text::ClientboundSetActionBarText;
 use azalea_protocol::packets::game::c_set_chunk_cache_center::ClientboundSetChunkCacheCenter;
 use azalea_protocol::packets::game::c_set_chunk_cache_radius::ClientboundSetChunkCacheRadius;
 use azalea_protocol::packets::game::s_interact::InteractionHand;
-use azalea_protocol::packets::game::s_player_action::Action;
+use azalea_protocol::packets::game::s_player_action::Action as McAction;
 use azalea_protocol::packets::game::{ClientboundGamePacket, ServerboundGamePacket};
 use azalea_registry::builtin::{EntityKind, ItemKind};
-use sw_core::{BlockPos, ChunkPos};
+use sw_core::{BlockPos, ChunkPos, ShardId};
 use sw_world::{BlockState, DVec3};
 use tokio::sync::mpsc;
 use tokio::time::{Instant, MissedTickBehavior, interval_at};
 use tracing::{debug, info};
 
 use super::chunk_encoding;
-use super::chunk_stream::ChunkStream;
+use super::chunk_stream::{Arrival, ChunkStream};
 use super::connection::{Connection, ConnectionError, decode, message};
 use super::login::LoggedIn;
 use super::registries;
 use crate::blocks::{placed_by, to_minecraft};
 use crate::config::ServerConfig;
-use crate::movement::Pose;
-use crate::world::{ChunkSnapshot, PlayerEvent, PlayerId, Profile, WorldHandle, WorldUpdate};
+use crate::world::{Action, ChunkSnapshot, PlayerEvent, PlayerId, Pose, Profile, WorldHandle};
+use crate::world::{WorldStopped, WorldUpdate};
 
 const UPDATE_QUEUE: usize = 1024;
 const UPDATES_PER_FLUSH: usize = 64;
@@ -62,7 +63,12 @@ struct Session<'a> {
     connection: &'a mut Connection,
     world: &'a WorldHandle,
     id: PlayerId,
+    /// Where the client says it is. Only the world knows whether that is true.
     pose: Pose,
+    /// How often the world has put the player back.
+    corrections: u32,
+    /// The shard that owns the player now.
+    shard: Option<ShardId>,
     chunks: ChunkStream,
     max_view_distance: u8,
     /// Until the client accepts the last teleport, it still reports positions from before it.
@@ -119,18 +125,25 @@ async fn play(
         updates: sender,
     };
     world.send(id, join).await?;
-    let Some(WorldUpdate::Joined { pose, bounds }) = updates.recv().await else {
+    let Some(WorldUpdate::Joined {
+        pose,
+        bounds,
+        view_distance: max_view_distance,
+    }) = updates.recv().await
+    else {
         return Err(ConnectionError::Removed);
     };
 
-    let view_distance = clamp_view(client.view_distance, config.max_view_distance);
+    let view_distance = clamp_view(client.view_distance, max_view_distance);
     let mut session = Session {
         connection,
         world,
         id,
         pose,
+        corrections: 0,
+        shard: None,
         chunks: ChunkStream::new(pose.chunk(), view_distance),
-        max_view_distance: config.max_view_distance,
+        max_view_distance,
         pending_teleport: None,
         last_teleport: 0,
         unanswered_keep_alive: None,
@@ -165,6 +178,10 @@ async fn play(
 }
 
 impl Session<'_> {
+    async fn act(&self, action: Action) -> Result<(), WorldStopped> {
+        self.world.send(self.id, PlayerEvent::Act(action)).await
+    }
+
     async fn handle_frame(&mut self, frame: &[u8]) -> Result<(), ConnectionError> {
         if let Some(&SET_CREATIVE_SLOT) = frame.first() {
             match creative_slot(&frame[1..]) {
@@ -234,7 +251,7 @@ impl Session<'_> {
                 Ok(())
             }
             ServerboundGamePacket::PlayerAction(packet) => {
-                let breaks = packet.action == Action::StartDestroyBlock;
+                let breaks = packet.action == McAction::StartDestroyBlock;
                 let change = breaks.then(|| (from_mc(packet.pos), BlockState::AIR));
                 self.change_block(change, packet.seq).await
             }
@@ -249,6 +266,8 @@ impl Session<'_> {
                 self.change_block(change, packet.seq).await
             }
             ServerboundGamePacket::UseItem(packet) => self.change_block(None, packet.seq).await,
+            // The loading screen has just closed, and covered the text if it was shown before.
+            ServerboundGamePacket::PlayerLoaded(_) => self.show_shard(),
             // Chat, inventory, animations and so on. This world has no use for them yet.
             _ => Ok(()),
         }
@@ -280,7 +299,8 @@ impl Session<'_> {
             return Ok(());
         }
         self.pose = pose;
-        self.world.send(self.id, PlayerEvent::Move(pose)).await?;
+        let corrections = self.corrections;
+        self.act(Action::Move { pose, corrections }).await?;
         // The world will undo a move this large, so do not unload the chunks the player is in.
         if pose.chunk().chebyshev(self.chunks.center()) > MAX_STEP_CHUNKS {
             return Ok(());
@@ -315,9 +335,7 @@ impl Session<'_> {
 
     async fn unload(&mut self, chunks: Vec<ChunkPos>) -> Result<(), ConnectionError> {
         for chunk in chunks {
-            self.world
-                .send(self.id, PlayerEvent::Unwatch(chunk))
-                .await?;
+            self.act(Action::Unwatch(chunk)).await?;
             self.connection.queue(ClientboundForgetLevelChunk {
                 pos: McChunkPos::new(chunk.x, chunk.z),
             })?;
@@ -327,7 +345,7 @@ impl Session<'_> {
 
     async fn request_chunks(&mut self) -> Result<(), ConnectionError> {
         for chunk in self.chunks.next_batch() {
-            self.world.send(self.id, PlayerEvent::Watch(chunk)).await?;
+            self.act(Action::Watch(chunk)).await?;
         }
         Ok(())
     }
@@ -344,23 +362,35 @@ impl Session<'_> {
                 .connection
                 .queue(ClientboundBlockChangedAck { seq: sequence });
         };
-        let event = PlayerEvent::SetBlock {
+        let action = Action::SetBlock {
             pos,
             state,
             sequence,
         };
-        Ok(self.world.send(self.id, event).await?)
+        Ok(self.act(action).await?)
     }
 
     async fn handle_update(&mut self, update: WorldUpdate) -> Result<(), ConnectionError> {
         match update {
             // Sent only once, and taken before this loop starts.
             WorldUpdate::Joined { .. } => Ok(()),
+            WorldUpdate::Shard(shard) => {
+                self.shard = Some(shard);
+                self.show_shard()
+            }
             WorldUpdate::Corrected(pose) => {
+                self.corrections += 1;
                 self.teleport(pose)?;
                 self.follow_player().await
             }
-            WorldUpdate::Chunk(chunk) => self.send_chunk(&chunk),
+            WorldUpdate::Chunk(chunk) => {
+                let arrival = self.chunks.arrived(chunk.pos);
+                self.continue_batch(&arrival, Some(&chunk)).await
+            }
+            WorldUpdate::ChunkRefused(chunk) => {
+                let arrival = self.chunks.refused(chunk);
+                self.continue_batch(&arrival, None).await
+            }
             WorldUpdate::BlockChanged { pos, state } => {
                 if !self.chunks.is_loaded(pos.chunk()) {
                     return Ok(());
@@ -373,7 +403,9 @@ impl Session<'_> {
             WorldUpdate::BlockRequestDone { sequence } => self
                 .connection
                 .queue(ClientboundBlockChangedAck { seq: sequence }),
-            WorldUpdate::PlayerAppeared { id, profile, pose } => self.show(id, profile, &pose),
+            WorldUpdate::PlayerAppeared { id, profile, pose } => {
+                self.show(id, Profile::clone(&profile), &pose)
+            }
             WorldUpdate::PlayerMoved { id, pose } => {
                 self.connection.queue(ClientboundEntityPositionSync {
                     id: id.0.into(),
@@ -395,6 +427,16 @@ impl Session<'_> {
         }
     }
 
+    /// The text stays on the client's screen for three seconds.
+    fn show_shard(&mut self) -> Result<(), ConnectionError> {
+        let Some(shard) = self.shard else {
+            return Ok(());
+        };
+        self.connection.queue(ClientboundSetActionBarText {
+            text: message(format!("Shard {}", shard.0)),
+        })
+    }
+
     fn teleport(&mut self, pose: Pose) -> Result<(), ConnectionError> {
         self.pose = pose;
         self.last_teleport += 1;
@@ -410,12 +452,15 @@ impl Session<'_> {
         })
     }
 
-    fn send_chunk(&mut self, chunk: &ChunkSnapshot) -> Result<(), ConnectionError> {
-        let arrival = self.chunks.arrived(chunk.pos);
+    async fn continue_batch(
+        &mut self,
+        arrival: &Arrival,
+        chunk: Option<&ChunkSnapshot>,
+    ) -> Result<(), ConnectionError> {
         if arrival.starts_batch {
             self.connection.queue(ClientboundChunkBatchStart)?;
         }
-        if arrival.wanted {
+        if let Some(chunk) = chunk.filter(|_| arrival.wanted) {
             let biome = registries::plains_id();
             self.connection
                 .queue(chunk_encoding::encode(chunk, biome))?;
@@ -424,7 +469,8 @@ impl Session<'_> {
             self.connection
                 .queue(ClientboundChunkBatchFinished { batch_size })?;
         }
-        Ok(())
+        // The client only answers batches that had chunks in them, so go on without it otherwise.
+        self.request_chunks().await
     }
 
     fn show(&mut self, id: PlayerId, profile: Profile, pose: &Pose) -> Result<(), ConnectionError> {
@@ -477,7 +523,7 @@ fn creative_slot(body: &[u8]) -> Result<(u16, Option<BlockState>), BufReadError>
 }
 
 fn clamp_view(requested: u8, max: u8) -> u8 {
-    requested.min(max).max(MIN_VIEW_DISTANCE)
+    requested.max(MIN_VIEW_DISTANCE).min(max)
 }
 
 fn to_mc(pos: DVec3) -> Vec3 {

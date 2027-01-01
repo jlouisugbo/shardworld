@@ -24,12 +24,16 @@ Minecraft client ── Minecraft protocol ── gateway ── in-process call
 
 | Step | Result | Needs |
 | --- | --- | --- |
-| J1 | A real client joins a fixed, flat world and walks around. No shards. | — |
-| J2 | Several shards tick in one process, with players, block changes and handoffs. Scripted players test it. | V2 islands, V4 handoffs, V3 parallel tick |
-| J3 | The gateway talks to the J2 cluster. The action bar shows the current shard. | J1, J2 |
+| J1 (done) | A real client joins a fixed, flat world and walks around. No shards. | — |
+| J2 (done) | Several shards tick in one process, with players, block changes and handoffs. Scripted players test it. | V2 islands, V4 handoffs, V3 parallel tick |
+| J3 (done) | The gateway talks to the J2 cluster. The action bar shows the current shard. | J1, J2 |
 | J4 | It runs on the Linux laptop, and players join over Tailscale. | J3 |
 
+J1 to J3 are checked by tests only. Nobody has joined a sharded world with the real client yet.
+
 ## Done when
+
+The first two are tests in `minecraft/tests/borders.rs`. The third is still open.
 
 1. An automated client joins, crosses a border both ways 100 times, and never disconnects, gets
    teleported back, or appears in zero or two shards.

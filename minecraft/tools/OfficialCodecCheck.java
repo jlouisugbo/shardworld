@@ -202,7 +202,7 @@ public class OfficialCodecCheck {
         pass("breaking and placing");
     }
 
-    /** Walks far enough to swap every chunk in view, answering keep-alives on the way. */
+    /** Walks into another shard and far enough to swap every chunk in view, answering keep-alives. */
     static void checkWalk(Client b) throws IOException {
         double goal = b.pos.x - 400;
         while (b.pos.x > goal) {
@@ -213,10 +213,13 @@ public class OfficialCodecCheck {
         }
         ChunkPos here = new ChunkPos((int) Math.floor(b.pos.x) >> 4, (int) Math.floor(b.pos.z) >> 4);
         b.awaitUntil(() -> b.chunks.containsKey(here));
+        b.awaitShard(3);
+        // On joining, when the loading screen closed, and after the border.
+        check(b.seen.get("ClientboundSetActionBarTextPacket") == 3, "action bar texts " + b.seen);
         check(b.teleports == 1, "no correction while walking, got " + b.teleports);
         check(b.seen.containsKey("ClientboundForgetLevelChunkPacket"), "chunks were unloaded");
         b.checkChunks();
-        pass("walked 400 blocks to " + b.pos + ", keep-alives answered: " + b.keepAlives);
+        pass("walked 400 blocks into shard 3, to " + b.pos + ", keep-alives answered: " + b.keepAlives);
     }
 
     static class Client {
@@ -397,11 +400,17 @@ public class OfficialCodecCheck {
                 p -> p.getNewSize() == 4608 && p.getNewCenterX() == 2304 && p.getNewCenterZ() == 2304);
             await(ClientboundGameEventPacket.class, p -> p.getEvent() == ClientboundGameEventPacket.LEVEL_CHUNKS_LOAD_START);
             await(ClientboundChunkBatchFinishedPacket.class, p -> true);
+            awaitShard(4);
             send(new ServerboundPlayerLoadedPacket());
+            awaitShard(4);
             // The smaller of both view distances, plus the ring needed to draw the outermost chunks.
             int radius = Math.min(options.viewDistance(), login.chunkRadius()) + 1;
             awaitUntil(() -> chunks.size() == (2 * radius + 1) * (2 * radius + 1));
             pass(name + " entered the world at " + pos + " with " + chunks.size() + " chunks");
+        }
+
+        void awaitShard(int shard) throws IOException {
+            await(ClientboundSetActionBarTextPacket.class, p -> p.text().getString().equals("Shard " + shard));
         }
 
         void move(Vec3 to) throws IOException {

@@ -132,3 +132,8 @@ Env-gated test flags (from `docs/projects/00-INDEX.md`): `SW_PROCESS_TESTS=1`, `
 - [J2] A shard refuses chunks further from the player than the view distance, the ring around it and one chunk of tolerance, and stops watching them when the player moves away - a connection asks around the position its client claims, which could otherwise show distant chunks and players.
 - [J2] `world.view_distance_chunks` is the only limit on view distance, and connections learn it on joining - two settings could disagree and leave holes.
 - [J2] Moves carry the number of corrections the client had been told of, and a shard ignores those with an old number - they start from a place where the player never was, and accepting them would move a player who was just put back.
+- [J3] The cluster ticks on a blocking thread of its own, by deadline - ticks take CPU time, which must not hold up connections, and late ticks are made up for unless the world is more than a second behind.
+- [J3] At most 4096 events are handled per tick, and the rest waits in the bounded queue - a flood cannot make a tick endless, and only holds up those who send.
+- [J3] The action bar text is sent again when the client reports that it has loaded - the loading screen covers the first one.
+- [J3] A refused chunk counts as answered, and a batch without any chunk is followed by the next at once - the client only acknowledges batches it got, so the view would otherwise keep a hole.
+- [J3] The crossing test lowers `seams.handoff_cooldown_ticks` to 1 and keeps the 8 blocks of hysteresis - 200 handoffs with the default 5 seconds between them would take over 15 minutes.

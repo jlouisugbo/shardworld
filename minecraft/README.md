@@ -1,7 +1,8 @@
 # Join from Minecraft
 
-A server that an unmodified Minecraft Java **26.4.1** client can join. For now it shows a fixed flat
-world. Lines of sand mark where the borders between shards will be.
+A server that an unmodified Minecraft Java **26.4.1** client can join. The world is flat and divided
+among nine shards. Lines of sand mark the borders between them, and players who walk across are handed
+from one shard to the next.
 
 This is a separate Cargo workspace because azalea, the protocol library, needs nightly Rust.
 `rust-toolchain.toml` pins the version, and rustup installs it on the first build.
@@ -16,11 +17,21 @@ cargo run --release
 The first build takes several minutes. The server is ready when it logs
 `listening, stop with Ctrl-C address=127.0.0.1:25565`.
 
-To let another machine on your network or tailnet join, listen on this machine's address there:
+To let a second machine join over Tailscale:
 
-```sh
-cargo run --release -- --listen 100.x.y.z:25565
-```
+1. Connect both machines to the same tailnet, and run `tailscale ip -4` on the one with the server. It
+   prints an address that starts with `100.`.
+2. Start the server on that address. It then no longer answers on `127.0.0.1`, so players on the same
+   machine use this address too.
+
+   ```sh
+   cargo run --release -- --listen 100.x.y.z:25565
+   ```
+
+3. On the second machine, add a server with the address `100.x.y.z` in Minecraft. If it does not show
+   up, check `tailscale ping 100.x.y.z` and the firewall of the machine with the server.
+
+An address in your home network, such as `192.168.1.5`, works the same way.
 
 **Accounts are not checked: anyone who can reach the port can join under any name.** The server
 therefore refuses to start on an address that is not loopback, private or Tailscale. `RUST_LOG=debug`
@@ -28,27 +39,34 @@ shows more, including packets it could not read.
 
 ## Check it with the real client
 
-Automated checks cannot see the screen, so a person has to do this. It takes about five minutes.
+Automated checks cannot see the screen, so a person has to do this. It takes about ten minutes.
 
 1. Start the server as above.
 2. Start Minecraft Java **26.4.1**, without mods, from any launcher.
 3. Multiplayer → Add Server → address `127.0.0.1` → Done. The list should show "shardworld", 0/32
    players and green bars.
 4. Join it. The loading screen should close within a few seconds, and you should stand on grass in
-   daylight, facing west, with a line of sand about 24 blocks ahead.
+   daylight, facing west, with a line of sand about 24 blocks ahead. "Shard 4" appears above the
+   hotbar for about three seconds.
 5. Look around for black or missing chunks, wrong colors, and flickering.
 6. Press F3. `XYZ` should be close to `1560.5 / -60 / 2304.5`, the biome `minecraft:plains`, and
    the sky light where you stand 15.
-7. Walk across the sand and on for about 200 blocks. New chunks should keep appearing, and you should
-   never be pulled back.
-8. Double-tap jump to fly. Sprint while flying for 20 seconds. Again, no pulling back.
-9. Open the inventory (E), put stone in the hotbar, place a few blocks and break some. Nothing should
-   flicker back. Blocks this world does not know, such as stairs, disappear again as soon as you place
-   them.
-10. Stand still for a minute. You should stay connected.
-11. Optional: join from a second client under another name. Each should see the other move, turn and
-    build. Two clients with the same name cannot be in the world together: the second replaces the first.
-12. Press Ctrl-C in the server's terminal. The client should show a message that starts with "The
+7. Walk west across the sand. About 8 blocks behind it, "Shard 3" appears above the hotbar, and the
+   server logs `handed a player to another shard`. Nothing else should be noticeable: no stutter, no
+   pulling back, no reloaded chunks. The text comes late on purpose, so that a player who stands on the
+   border is not handed back and forth.
+8. Turn around and walk back. "Shard 4" appears about 8 blocks behind the sand, but not within five
+   seconds of the last change. Then walk on for about 200 blocks: new chunks should keep appearing.
+9. Double-tap jump to fly. Sprint while flying for 20 seconds. Again, no pulling back.
+10. Open the inventory (E), put stone in the hotbar, place a few blocks and break some. Nothing should
+    flicker back. Do the same on the sand, on both sides of the border. Blocks this world does not
+    know, such as stairs, disappear again as soon as you place them.
+11. Stand still for a minute. You should stay connected.
+12. Join from a second client under another name, and stand on opposite sides of the border, each more
+    than 8 blocks away first so that the shards differ. Then meet at the sand. Each should see the
+    other move, turn and build, and neither should flicker when one of you crosses. Two clients with
+    the same name cannot be in the world together: the second replaces the first.
+13. Press Ctrl-C in the server's terminal. The client should show a message that starts with "The
     server stopped".
 
 If something fails, note the step, the text on the client's screen, the server's output with
@@ -60,7 +78,8 @@ If something fails, note the step, the text on the client's screen, the server's
 cargo test
 ```
 
-`tests/join.rs` plays with azalea bots and `tests/robustness.rs` sends hostile bytes.
+`tests/join.rs` and `tests/borders.rs` play with azalea bots, and `tests/robustness.rs` sends hostile
+bytes. The bots cross a border 100 times each way, which takes about a minute.
 
 The bots use the same protocol library as the server, so they cannot see mistakes in it.
 `tools/OfficialCodecCheck.java` can: it joins a running server and reads everything with the classes in
@@ -84,8 +103,9 @@ java -cp "classes:$CP" OfficialCodecCheck 127.0.0.1 25565   # with our server ru
 - `src/net` has one task per connection. It speaks the protocol and decides which chunks its client
   needs.
 - `src/world.rs` has the interface between connections and the world (`PlayerEvent`, `WorldUpdate`,
-  `WorldHandle`), and the fixed world behind it. One task owns the world and never waits for a client.
-- `src/movement.rs` decides which moves the world accepts.
+  `WorldHandle`). Its thread ticks the shards 20 times a second and never waits for a client.
+- `crates/sw-shard` in the main workspace has the shards. It decides which moves are possible, which
+  shard owns a player, and what each player may see.
 - `src/blocks.rs` maps our block states to Minecraft's.
 
 ## Not there yet

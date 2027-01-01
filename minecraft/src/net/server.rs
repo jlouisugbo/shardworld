@@ -1,7 +1,7 @@
 use std::io;
 use std::net::SocketAddr;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicI32, Ordering};
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::Duration;
 
 use thiserror::Error;
@@ -44,7 +44,7 @@ struct Shared {
     world: WorldHandle,
     registries: RegistryPackets,
     slots: Arc<Semaphore>,
-    next_player: AtomicI32,
+    next_player: AtomicU32,
 }
 
 impl Server {
@@ -65,7 +65,7 @@ impl Server {
                 config,
                 world,
                 registries,
-                next_player: AtomicI32::new(1),
+                next_player: AtomicU32::new(1),
             }),
         })
     }

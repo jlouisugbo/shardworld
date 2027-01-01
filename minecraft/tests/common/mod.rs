@@ -1,12 +1,14 @@
 #![allow(dead_code, reason = "each test binary uses only part of this")]
 
+pub mod bot;
+
 use std::net::SocketAddr;
 use std::time::Duration;
 
 use sw_core::Config;
 use sw_minecraft::config::ServerConfig;
 use sw_minecraft::net::Server;
-use sw_minecraft::world::FixedWorld;
+use sw_minecraft::world::World;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
 use tokio::sync::oneshot;
@@ -21,17 +23,18 @@ pub struct TestServer {
 
 impl TestServer {
     pub async fn start(config: ServerConfig) -> Self {
-        let world_config = Config::from_toml_str(include_str!("../../../config/default.toml"))
-            .unwrap()
-            .validate()
-            .unwrap();
-        let (world, world_task) = FixedWorld::new(world_config).spawn();
+        Self::start_with(config, test_world()).await
+    }
+
+    pub async fn start_with(config: ServerConfig, world_config: Config) -> Self {
+        let world_config = world_config.validate().unwrap();
+        let (world, world_task) = World::new(world_config).unwrap().spawn();
         let server = Server::bind(config, world).await.unwrap();
         let address = server.local_addr().unwrap();
         let (stop, stopped) = oneshot::channel();
         let task = tokio::spawn(server.run(async move {
             let _ = stopped.await;
-            world_task.abort();
+            world_task.stop();
         }));
         Self {
             address,
@@ -60,14 +63,19 @@ impl TestServer {
     }
 }
 
+pub fn test_world() -> Config {
+    let mut config = Config::from_toml_str(include_str!("../../../config/default.toml")).unwrap();
+    // Small, so that a short walk loads and unloads chunks.
+    config.world.view_distance_chunks = 2;
+    config
+}
+
 pub fn test_config() -> ServerConfig {
     ServerConfig {
         listen: SocketAddr::from(([127, 0, 0, 1], 0)),
         login_timeout: Duration::from_secs(10),
         keep_alive_interval: Duration::from_secs(1),
         write_timeout: Duration::from_secs(1),
-        // Small, so that a short walk loads and unloads chunks.
-        max_view_distance: 2,
         ..ServerConfig::default()
     }
 }
@@ -99,4 +107,30 @@ pub async fn read_frame(stream: &mut TcpStream) -> Vec<u8> {
     timeout(Duration::from_secs(5), read)
         .await
         .expect("the server should answer")
+}
+
+pub fn login_start(name: &str) -> Vec<u8> {
+    let mut packet = vec![0, name.len() as u8];
+    packet.extend(name.as_bytes());
+    packet.extend([0; 16]);
+    packet.insert(0, packet.len() as u8);
+    packet
+}
+
+/// Enters the world with packets written by hand. Nobody reads or writes after that by itself.
+pub async fn join_by_hand(server: &TestServer, name: &str) -> TcpStream {
+    let mut stream = TcpStream::connect(server.address).await.unwrap();
+    let login_acknowledged = [1, 3];
+    let mut known_packs = vec![24, 7, 1, 9];
+    known_packs.extend(b"minecraft\x04core\x0626.4.1");
+    let finish_configuration = [1, 3];
+
+    stream.write_all(&handshake(2)).await.unwrap();
+    stream.write_all(&login_start(name)).await.unwrap();
+    assert_eq!(read_frame(&mut stream).await[0], 2, "login finished");
+    stream.write_all(&login_acknowledged).await.unwrap();
+    stream.write_all(&known_packs).await.unwrap();
+    while read_frame(&mut stream).await != [3] {}
+    stream.write_all(&finish_configuration).await.unwrap();
+    stream
 }

@@ -14,7 +14,6 @@ pub struct ServerConfig {
     pub keep_alive_interval: Duration,
     /// How long a client may refuse to read what we send it.
     pub write_timeout: Duration,
-    pub max_view_distance: u8,
 }
 
 impl Default for ServerConfig {
@@ -25,7 +24,6 @@ impl Default for ServerConfig {
             login_timeout: Duration::from_secs(30),
             keep_alive_interval: Duration::from_secs(15),
             write_timeout: Duration::from_secs(15),
-            max_view_distance: 10,
         }
     }
 }

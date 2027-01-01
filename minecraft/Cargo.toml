@@ -10,6 +10,7 @@ publish = false
 
 [dependencies]
 sw-core = { path = "../crates/sw-core" }
+sw-shard = { path = "../crates/sw-shard" }
 sw-world = { path = "../crates/sw-world" }
 azalea-auth = { version = "=0.18.0", default-features = false }
 azalea-block = { version = "=0.18.0", default-features = false }

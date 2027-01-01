@@ -1,31 +1,23 @@
-//! The boundary between connections and the world, and the fixed world behind it.
+//! The boundary between connections and the world.
 //!
-//! One task owns the world. Connections send it [`PlayerEvent`]s and each gets its own bounded
-//! channel of [`WorldUpdate`]s back. The world never waits for a connection: a player whose channel
-//! is full is removed, which closes the channel.
+//! One thread owns the [`Cluster`] and ticks it. Connections send it [`PlayerEvent`]s, and each gets
+//! its own bounded channel of [`WorldUpdate`]s back. The world never waits for a connection: a player
+//! whose channel is full is removed, which closes the channel.
 
-use std::collections::{BTreeMap, BTreeSet};
-use std::time::Instant;
+use std::collections::BTreeMap;
+use std::mem;
+use std::thread;
+use std::time::{Duration, Instant};
 
-use sw_core::{BlockPos, ChunkPos, ChunkRect, ValidatedConfig};
-use sw_world::{BlockState, Chunk, DVec3, Section};
+use sw_core::ValidatedConfig;
+use sw_shard::{Cluster, ClusterError, Input, Mode, ShardFailed};
 use thiserror::Error;
-use tokio::sync::mpsc;
+use tokio::sync::mpsc::error::TryRecvError;
+use tokio::sync::{mpsc, oneshot};
 use tokio::task::JoinHandle;
-use uuid::Uuid;
+use tracing::{info, warn};
 
-use crate::flat;
-use crate::movement::{MoveChecker, MoveError, Pose};
-
-/// Identifies one stay in the world. Never reused, even when the same person rejoins.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
-pub struct PlayerId(pub i32);
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Profile {
-    pub uuid: Uuid,
-    pub name: String,
-}
+pub use sw_shard::{Action, ChunkSnapshot, PlayerId, Pose, Profile, Update as WorldUpdate};
 
 #[derive(Debug)]
 pub enum PlayerEvent {
@@ -35,55 +27,7 @@ pub enum PlayerEvent {
         updates: mpsc::Sender<WorldUpdate>,
     },
     Leave,
-    Move(Pose),
-    /// Asks for a chunk, and then for changes to it and players in it until `Unwatch`.
-    Watch(ChunkPos),
-    Unwatch(ChunkPos),
-    /// Breaks a block by setting air, or places one where a replaceable block and no player is.
-    /// Answered with [`WorldUpdate::BlockRequestDone`], whether or not the block changed.
-    SetBlock {
-        pos: BlockPos,
-        state: BlockState,
-        sequence: u32,
-    },
-}
-
-#[derive(Debug)]
-pub enum WorldUpdate {
-    Joined {
-        pose: Pose,
-        bounds: ChunkRect,
-    },
-    /// The last move was rejected. The player is here.
-    Corrected(Pose),
-    Chunk(ChunkSnapshot),
-    BlockChanged {
-        pos: BlockPos,
-        state: BlockState,
-    },
-    BlockRequestDone {
-        sequence: u32,
-    },
-    PlayerAppeared {
-        id: PlayerId,
-        profile: Profile,
-        pose: Pose,
-    },
-    PlayerMoved {
-        id: PlayerId,
-        pose: Pose,
-    },
-    PlayerVanished {
-        id: PlayerId,
-        uuid: Uuid,
-    },
-}
-
-#[derive(Debug)]
-pub struct ChunkSnapshot {
-    pub pos: ChunkPos,
-    /// From the bottom of the world up.
-    pub sections: Vec<Section>,
+    Act(Action),
 }
 
 #[derive(Clone, Copy, Debug, Error, PartialEq, Eq)]
@@ -105,356 +49,233 @@ impl WorldHandle {
 }
 
 const EVENT_QUEUE: usize = 1024;
-/// How far a creative player's eyes may be from the center of a block they change.
-const BLOCK_REACH: f64 = 7.0;
-const EYE_HEIGHT: f64 = 1.62;
-const PLAYER_HEIGHT: f64 = 1.8;
-const PLAYER_HALF_WIDTH: f64 = 0.3;
+/// Keeps a flood of events from making a tick endless. The rest waits for the next tick.
+const MAX_EVENTS_PER_TICK: usize = 4 * EVENT_QUEUE;
+/// Ticks that are late by more than this are skipped rather than made up for.
+const MAX_LAG: Duration = Duration::from_secs(1);
 
-/// A flat world without shards. Only chunks that players changed are kept in memory.
-pub struct FixedWorld {
-    cfg: ValidatedConfig,
-    changed: BTreeMap<ChunkPos, Chunk>,
-    players: BTreeMap<PlayerId, Player>,
-    /// Players that could not keep up, to be removed once the current event is handled.
+pub struct World {
+    cluster: Cluster,
+    tick_length: Duration,
+    sessions: BTreeMap<PlayerId, Session>,
+    /// Players who could not keep up, to be taken out of the world in the next tick.
     lost: Vec<PlayerId>,
 }
 
-struct Player {
+struct Session {
     profile: Profile,
     updates: mpsc::Sender<WorldUpdate>,
-    pose: Pose,
-    moves: MoveChecker,
-    watched: BTreeSet<ChunkPos>,
-    visible: BTreeSet<PlayerId>,
 }
 
-impl FixedWorld {
-    pub fn new(cfg: ValidatedConfig) -> Self {
-        Self {
-            cfg,
-            changed: BTreeMap::new(),
-            players: BTreeMap::new(),
+/// The thread that runs a world. The world stops if this is dropped.
+pub struct WorldTask {
+    stop: oneshot::Sender<()>,
+    thread: JoinHandle<Result<(), ShardFailed>>,
+}
+
+impl WorldTask {
+    /// Waits until the world stops because of an error.
+    pub async fn failed(&mut self) -> anyhow::Error {
+        match (&mut self.thread).await {
+            Ok(Ok(())) => anyhow::anyhow!("nobody can reach the world any more"),
+            Ok(Err(error)) => error.into(),
+            Err(error) => error.into(),
+        }
+    }
+
+    /// Makes the world stop after the current tick.
+    pub fn stop(self) {
+        // An error means that it has stopped already.
+        let _ = self.stop.send(());
+    }
+}
+
+impl World {
+    pub fn new(cfg: ValidatedConfig) -> Result<Self, ClusterError> {
+        Ok(Self {
+            tick_length: Duration::from_micros(cfg.derived.tick_budget_us),
+            cluster: Cluster::new(cfg, Mode::Parallel)?,
+            sessions: BTreeMap::new(),
             lost: Vec::new(),
-        }
+        })
     }
 
-    /// Runs the world until the task is aborted or every handle is dropped.
-    pub fn spawn(mut self) -> (WorldHandle, JoinHandle<()>) {
-        let (events, mut inbox) = mpsc::channel(EVENT_QUEUE);
-        let task = tokio::spawn(async move {
-            while let Some((player, event)) = inbox.recv().await {
-                self.handle(player, event, Instant::now());
-            }
-        });
-        (WorldHandle { events }, task)
+    pub fn spawn(self) -> (WorldHandle, WorldTask) {
+        let (events, inbox) = mpsc::channel(EVENT_QUEUE);
+        let (stop, stopped) = oneshot::channel();
+        let thread = tokio::task::spawn_blocking(move || self.run(inbox, stopped));
+        (WorldHandle { events }, WorldTask { stop, thread })
     }
 
-    fn handle(&mut self, id: PlayerId, event: PlayerEvent, now: Instant) {
-        match event {
-            PlayerEvent::Join { profile, updates } => self.join(id, profile, updates, now),
-            PlayerEvent::Leave => self.remove(id),
-            PlayerEvent::Move(pose) => self.move_player(id, pose, now),
-            PlayerEvent::Watch(chunk) => self.watch(id, chunk),
-            PlayerEvent::Unwatch(chunk) => self.unwatch(id, chunk),
-            PlayerEvent::SetBlock {
-                pos,
-                state,
-                sequence,
-            } => {
-                self.set_block(id, pos, state);
-                self.send(id, WorldUpdate::BlockRequestDone { sequence });
-            }
-        }
-        while let Some(id) = self.lost.pop() {
-            self.remove(id);
-        }
-    }
-
-    fn join(
-        &mut self,
-        id: PlayerId,
-        profile: Profile,
-        updates: mpsc::Sender<WorldUpdate>,
-        now: Instant,
-    ) {
-        let previous = self
-            .players
-            .iter()
-            .find(|(_, player)| player.profile.uuid == profile.uuid)
-            .map(|(&id, _)| id);
-        if let Some(previous) = previous {
-            self.remove(previous);
-        }
-        let pose = self.spawn_pose();
-        self.players.insert(
-            id,
-            Player {
-                profile,
-                updates,
-                pose,
-                moves: MoveChecker::new(&self.cfg, now),
-                watched: BTreeSet::new(),
-                visible: BTreeSet::new(),
-            },
-        );
-        let bounds = self.cfg.layout().world_rect();
-        self.send(id, WorldUpdate::Joined { pose, bounds });
-        self.show_to_watchers(id);
-    }
-
-    fn remove(&mut self, id: PlayerId) {
-        let Some(removed) = self.players.remove(&id) else {
-            return;
-        };
-        for watcher in self.others(id) {
-            self.hide(watcher, id, removed.profile.uuid);
-        }
-    }
-
-    fn move_player(&mut self, id: PlayerId, to: Pose, now: Instant) {
-        let Some(player) = self.players.get_mut(&id) else {
-            return;
-        };
-        match player.moves.check(&player.pose, &to, now, &self.cfg) {
-            Ok(()) => player.pose = to,
-            Err(error) => {
-                tracing::debug!(name = player.profile.name, %error, "rejected a move");
-                let pose = match error {
-                    MoveError::FellOut => self.spawn_pose(),
-                    MoveError::NotFinite | MoveError::OutsideWorld | MoveError::TooFast => {
-                        player.pose
-                    }
-                };
-                if let Some(player) = self.players.get_mut(&id) {
-                    player.pose = pose;
+    fn run(
+        mut self,
+        mut inbox: mpsc::Receiver<(PlayerId, PlayerEvent)>,
+        mut stopped: oneshot::Receiver<()>,
+    ) -> Result<(), ShardFailed> {
+        let mut next = Instant::now();
+        while stopped.try_recv() == Err(oneshot::error::TryRecvError::Empty) {
+            let mut events = Vec::new();
+            while events.len() < MAX_EVENTS_PER_TICK {
+                match inbox.try_recv() {
+                    Ok(event) => events.push(event),
+                    Err(TryRecvError::Empty) => break,
+                    Err(TryRecvError::Disconnected) => return Ok(()),
                 }
-                self.send(id, WorldUpdate::Corrected(pose));
+            }
+            self = self.tick(events)?;
+
+            next += self.tick_length;
+            let now = Instant::now();
+            if now > next + MAX_LAG {
+                warn!(behind = ?(now - next), "skipping ticks, the world cannot keep up");
+                next = now;
+            }
+            thread::sleep(next.saturating_duration_since(now));
+        }
+        Ok(())
+    }
+
+    fn tick(
+        mut self,
+        events: impl IntoIterator<Item = (PlayerId, PlayerEvent)>,
+    ) -> Result<Self, ShardFailed> {
+        let lost = mem::take(&mut self.lost);
+        let mut inputs: Vec<_> = lost.into_iter().map(|id| (id, Input::Leave)).collect();
+        for (id, event) in events {
+            let input = match event {
+                PlayerEvent::Join { profile, updates } => {
+                    let previous = self.sessions.iter();
+                    let previous = previous
+                        .filter(|(_, session)| session.profile.uuid == profile.uuid)
+                        .map(|(&id, _)| id)
+                        .next();
+                    if let Some(previous) = previous {
+                        self.sessions.remove(&previous);
+                        inputs.push((previous, Input::Leave));
+                    }
+                    let session = Session {
+                        profile: profile.clone(),
+                        updates,
+                    };
+                    self.sessions.insert(id, session);
+                    Input::Join(profile)
+                }
+                PlayerEvent::Leave => {
+                    self.sessions.remove(&id);
+                    Input::Leave
+                }
+                PlayerEvent::Act(action) => Input::Act(action),
+            };
+            inputs.push((id, input));
+        }
+
+        let (cluster, report) = self.cluster.tick(inputs)?;
+        self.cluster = cluster;
+        for (id, update) in report.updates {
+            if let Some(session) = self.sessions.get(&id)
+                && session.updates.try_send(update).is_err()
+            {
+                self.sessions.remove(&id);
+                self.lost.push(id);
             }
         }
-        self.show_to_watchers(id);
-    }
-
-    fn watch(&mut self, id: PlayerId, chunk: ChunkPos) {
-        let Some(player) = self.players.get_mut(&id) else {
-            return;
-        };
-        player.watched.insert(chunk);
-        let sections = match self.changed.get(&chunk) {
-            Some(chunk) => chunk.sections().to_vec(),
-            None => flat::chunk(chunk, &self.cfg).sections().to_vec(),
-        };
-        self.send(
-            id,
-            WorldUpdate::Chunk(ChunkSnapshot {
-                pos: chunk,
-                sections,
-            }),
-        );
-        for other in self.others(id) {
-            if self.players[&other].pose.chunk() == chunk {
-                self.show(id, other);
-            }
+        for handoff in report.handoffs {
+            let session = self.sessions.get(&handoff.player);
+            info!(
+                name = session.map(|session| session.profile.name.as_str()),
+                id = handoff.player.0,
+                from = handoff.from.0,
+                to = handoff.to.0,
+                forced = handoff.forced,
+                "handed a player to another shard"
+            );
         }
+        Ok(self)
     }
-
-    fn unwatch(&mut self, id: PlayerId, chunk: ChunkPos) {
-        let Some(player) = self.players.get_mut(&id) else {
-            return;
-        };
-        player.watched.remove(&chunk);
-        for other in self.others(id) {
-            let other_player = &self.players[&other];
-            if other_player.pose.chunk() == chunk {
-                self.hide(id, other, other_player.profile.uuid);
-            }
-        }
-    }
-
-    fn set_block(&mut self, id: PlayerId, pos: BlockPos, state: BlockState) {
-        let Some(player) = self.players.get(&id) else {
-            return;
-        };
-        let world = &self.cfg.world;
-        let center = DVec3::new(
-            f64::from(pos.x) + 0.5,
-            f64::from(pos.y) + 0.5,
-            f64::from(pos.z) + 0.5,
-        );
-        let mut eyes = player.pose.pos;
-        eyes.y += EYE_HEIGHT;
-        let chunk = pos.chunk();
-        if center.sub(eyes).length() > BLOCK_REACH
-            || !(world.min_y..world.min_y + world.height_blocks).contains(&pos.y)
-            || !self.cfg.layout().world_rect().contains(chunk)
-        {
-            return;
-        }
-        let is_occupied = self
-            .players
-            .values()
-            .any(|player| touches(&player.pose, pos));
-        if state.info().solid && is_occupied {
-            return;
-        }
-        let blocks = self
-            .changed
-            .entry(chunk)
-            .or_insert_with(|| flat::chunk(chunk, &self.cfg));
-        if !state.is_air() && !blocks.get(pos).info().replaceable {
-            return;
-        }
-        blocks.set(pos, state);
-        let watchers: Vec<PlayerId> = self
-            .players
-            .iter()
-            .filter(|(_, player)| player.watched.contains(&chunk))
-            .map(|(&id, _)| id)
-            .collect();
-        for watcher in watchers {
-            self.send(watcher, WorldUpdate::BlockChanged { pos, state });
-        }
-    }
-
-    /// Brings every other player's view of `id` up to date with where `id` is now.
-    fn show_to_watchers(&mut self, id: PlayerId) {
-        let Some(player) = self.players.get(&id) else {
-            return;
-        };
-        let (chunk, uuid) = (player.pose.chunk(), player.profile.uuid);
-        for watcher in self.others(id) {
-            if self.players[&watcher].watched.contains(&chunk) {
-                self.show(watcher, id);
-            } else {
-                self.hide(watcher, id, uuid);
-            }
-        }
-    }
-
-    fn show(&mut self, watcher: PlayerId, id: PlayerId) {
-        let Player { profile, pose, .. } = &self.players[&id];
-        let (profile, pose) = (profile.clone(), *pose);
-        let is_new = self
-            .players
-            .get_mut(&watcher)
-            .is_some_and(|watcher| watcher.visible.insert(id));
-        let update = if is_new {
-            WorldUpdate::PlayerAppeared { id, profile, pose }
-        } else {
-            WorldUpdate::PlayerMoved { id, pose }
-        };
-        self.send(watcher, update);
-    }
-
-    fn hide(&mut self, watcher: PlayerId, id: PlayerId, uuid: Uuid) {
-        let was_visible = self
-            .players
-            .get_mut(&watcher)
-            .is_some_and(|watcher| watcher.visible.remove(&id));
-        if was_visible {
-            self.send(watcher, WorldUpdate::PlayerVanished { id, uuid });
-        }
-    }
-
-    fn others(&self, id: PlayerId) -> Vec<PlayerId> {
-        self.players
-            .keys()
-            .copied()
-            .filter(|&other| other != id)
-            .collect()
-    }
-
-    fn send(&mut self, to: PlayerId, update: WorldUpdate) {
-        if let Some(player) = self.players.get(&to)
-            && player.updates.try_send(update).is_err()
-        {
-            self.lost.push(to);
-        }
-    }
-
-    fn spawn_pose(&self) -> Pose {
-        let column = flat::spawn_column(self.cfg.layout());
-        let pos = match self.changed.get(&column.chunk()) {
-            Some(chunk) => flat::standing_on(chunk, column),
-            None => flat::standing_on(&flat::chunk(column.chunk(), &self.cfg), column),
-        };
-        Pose {
-            pos,
-            // Facing west, towards the border.
-            yaw: 90.0,
-            pitch: 0.0,
-            on_ground: true,
-        }
-    }
-}
-
-/// Whether a standing player's body is partly inside a block.
-fn touches(player: &Pose, block: BlockPos) -> bool {
-    let overlaps =
-        |low: f64, high: f64, block: i32| low < f64::from(block) + 1.0 && high > f64::from(block);
-    let DVec3 { x, y, z } = player.pos;
-    overlaps(x - PLAYER_HALF_WIDTH, x + PLAYER_HALF_WIDTH, block.x)
-        && overlaps(y, y + PLAYER_HEIGHT, block.y)
-        && overlaps(z - PLAYER_HALF_WIDTH, z + PLAYER_HALF_WIDTH, block.z)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use sw_core::Config;
+    use sw_core::{BlockPos, ChunkPos, Config};
+    use sw_world::BlockState;
+    use uuid::Uuid;
 
     const ALICE: PlayerId = PlayerId(1);
     const BOB: PlayerId = PlayerId(2);
     const SPAWN: ChunkPos = ChunkPos::new(97, 144);
 
-    fn world() -> FixedWorld {
-        let config = Config::from_toml_str(include_str!("../../config/default.toml")).unwrap();
-        FixedWorld::new(config.validate().unwrap())
-    }
+    struct TestWorld(Option<World>);
 
-    fn join(world: &mut FixedWorld, id: PlayerId, queue: usize) -> mpsc::Receiver<WorldUpdate> {
-        let (updates, receiver) = mpsc::channel(queue);
-        let profile = Profile {
-            uuid: Uuid::from_u128(id.0 as u128),
-            name: format!("Player{}", id.0),
-        };
-        send(world, id, PlayerEvent::Join { profile, updates });
-        receiver
-    }
+    impl TestWorld {
+        fn new() -> Self {
+            let config = Config::from_toml_str(include_str!("../../config/default.toml")).unwrap();
+            Self(Some(World::new(config.validate().unwrap()).unwrap()))
+        }
 
-    fn send(world: &mut FixedWorld, id: PlayerId, event: PlayerEvent) {
-        world.handle(id, event, Instant::now());
+        fn tick(&mut self, events: Vec<(PlayerId, PlayerEvent)>) {
+            self.0 = Some(self.0.take().unwrap().tick(events).unwrap());
+        }
+
+        fn send(&mut self, id: PlayerId, event: PlayerEvent) {
+            self.tick(vec![(id, event)]);
+        }
+
+        fn act(&mut self, id: PlayerId, action: Action) {
+            self.send(id, PlayerEvent::Act(action));
+        }
+
+        fn join(&mut self, id: PlayerId, queue: usize) -> mpsc::Receiver<WorldUpdate> {
+            self.join_as(id, id.0.into(), queue)
+        }
+
+        fn join_as(
+            &mut self,
+            id: PlayerId,
+            uuid: u128,
+            queue: usize,
+        ) -> mpsc::Receiver<WorldUpdate> {
+            let (updates, receiver) = mpsc::channel(queue);
+            let profile = Profile {
+                uuid: Uuid::from_u128(uuid),
+                name: format!("Player{}", id.0),
+            };
+            self.send(id, PlayerEvent::Join { profile, updates });
+            receiver
+        }
+
+        fn set_block(&mut self, x: i32, y: i32, state: BlockState) {
+            let pos = BlockPos::new(x, y, 2304);
+            let action = Action::SetBlock {
+                pos,
+                state,
+                sequence: 5,
+            };
+            self.act(ALICE, action);
+        }
     }
 
     fn drain(updates: &mut mpsc::Receiver<WorldUpdate>) -> Vec<WorldUpdate> {
         std::iter::from_fn(|| updates.try_recv().ok()).collect()
     }
 
-    fn set_block(world: &mut FixedWorld, x: i32, y: i32, state: BlockState) {
-        let pos = BlockPos::new(x, y, 2304);
-        let event = PlayerEvent::SetBlock {
-            pos,
-            state,
-            sequence: 5,
-        };
-        send(world, ALICE, event);
-    }
-
     #[test]
     fn a_player_who_does_not_keep_up_is_removed() {
-        let mut world = world();
-        let mut alice = join(&mut world, ALICE, 100);
-        let mut bob = join(&mut world, BOB, 2);
-        send(&mut world, ALICE, PlayerEvent::Watch(SPAWN));
-        send(&mut world, BOB, PlayerEvent::Watch(SPAWN));
+        let mut world = TestWorld::new();
+        let mut alice = world.join(ALICE, 100);
+        let mut bob = world.join(BOB, 3);
+        world.act(ALICE, Action::Watch(SPAWN));
+        world.act(BOB, Action::Watch(SPAWN));
+        world.tick(Vec::new());
 
-        // Bob's queue held his joining and the chunk, but not the news that Alice is there.
-        assert_eq!(drain(&mut bob).len(), 2);
+        // Bob's queue held his joining, his shard and the chunk, but not the news that Alice is there.
+        assert_eq!(drain(&mut bob).len(), 3);
         assert!(bob.is_closed());
         assert!(matches!(
             drain(&mut alice)[..],
             [
                 WorldUpdate::Joined { .. },
+                WorldUpdate::Shard(_),
                 WorldUpdate::Chunk(_),
                 WorldUpdate::PlayerAppeared { id: BOB, .. },
                 WorldUpdate::PlayerVanished { id: BOB, .. },
@@ -463,13 +284,31 @@ mod tests {
     }
 
     #[test]
+    fn the_same_person_cannot_be_in_the_world_twice() {
+        let mut world = TestWorld::new();
+        let mut first = world.join_as(ALICE, 7, 100);
+        let mut second = world.join_as(BOB, 7, 100);
+        world.act(BOB, Action::Watch(SPAWN));
+        drain(&mut first);
+        assert!(first.is_closed());
+        assert!(matches!(
+            drain(&mut second)[..],
+            [
+                WorldUpdate::Joined { .. },
+                WorldUpdate::Shard(_),
+                WorldUpdate::Chunk(_)
+            ]
+        ));
+    }
+
+    #[test]
     fn block_changes_are_answered_after_they_are_shown() {
-        let mut world = world();
-        let mut alice = join(&mut world, ALICE, 100);
-        send(&mut world, ALICE, PlayerEvent::Watch(SPAWN));
+        let mut world = TestWorld::new();
+        let mut alice = world.join(ALICE, 100);
+        world.act(ALICE, Action::Watch(SPAWN));
         drain(&mut alice);
 
-        set_block(&mut world, 1562, -60, BlockState::STONE);
+        world.set_block(1562, -60, BlockState::STONE);
         assert!(matches!(
             drain(&mut alice)[..],
             [
@@ -484,9 +323,9 @@ mod tests {
 
     #[test]
     fn refused_block_changes_are_answered_too() {
-        let mut world = world();
-        let mut alice = join(&mut world, ALICE, 100);
-        send(&mut world, ALICE, PlayerEvent::Watch(SPAWN));
+        let mut world = TestWorld::new();
+        let mut alice = world.join(ALICE, 100);
+        world.act(ALICE, Action::Watch(SPAWN));
         drain(&mut alice);
 
         for (x, y, state) in [
@@ -496,7 +335,7 @@ mod tests {
             (1560, -59, BlockState::STONE), // in the player's head
             (i32::MAX, 0, BlockState::AIR),
         ] {
-            set_block(&mut world, x, y, state);
+            world.set_block(x, y, state);
             assert!(
                 matches!(
                     drain(&mut alice)[..],
@@ -509,11 +348,40 @@ mod tests {
 
     #[test]
     fn events_from_players_who_left_are_ignored() {
-        let mut world = world();
-        let mut alice = join(&mut world, ALICE, 100);
-        send(&mut world, ALICE, PlayerEvent::Leave);
-        send(&mut world, ALICE, PlayerEvent::Watch(SPAWN));
-        send(&mut world, ALICE, PlayerEvent::Leave);
-        assert_eq!(drain(&mut alice).len(), 1);
+        let mut world = TestWorld::new();
+        let mut alice = world.join(ALICE, 100);
+        world.send(ALICE, PlayerEvent::Leave);
+        world.act(ALICE, Action::Watch(SPAWN));
+        world.send(ALICE, PlayerEvent::Leave);
+        assert_eq!(drain(&mut alice).len(), 2);
+    }
+
+    #[tokio::test]
+    async fn a_failing_shard_stops_the_world_and_tells_everyone() {
+        let config = Config::from_toml_str(include_str!("../../config/default.toml")).unwrap();
+        let (world, mut task) = World::new(config.validate().unwrap()).unwrap().spawn();
+        let (updates, mut receiver) = mpsc::channel(100);
+        let profile = Profile {
+            uuid: Uuid::nil(),
+            name: "Alice".to_owned(),
+        };
+        let join = PlayerEvent::Join { profile, updates };
+        world.send(ALICE, join).await.unwrap();
+        let no_such_block = Action::SetBlock {
+            pos: BlockPos::new(1562, -60, 2304),
+            state: BlockState(BlockState::COUNT),
+            sequence: 1,
+        };
+        world
+            .send(ALICE, PlayerEvent::Act(no_such_block))
+            .await
+            .unwrap();
+        let error = task.failed().await.to_string();
+        assert!(error.contains("S4 failed in t"), "{error}");
+        while receiver.recv().await.is_some() {}
+        assert_eq!(
+            world.send(ALICE, PlayerEvent::Leave).await,
+            Err(WorldStopped)
+        );
     }
 }

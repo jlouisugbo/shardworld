@@ -6,7 +6,8 @@ use clap::Parser;
 use sw_core::Config;
 use sw_minecraft::config::ServerConfig;
 use sw_minecraft::net::Server;
-use sw_minecraft::world::FixedWorld;
+use sw_minecraft::world::World;
+use tokio::sync::oneshot;
 use tracing::{error, info};
 use tracing_subscriber::EnvFilter;
 
@@ -38,18 +39,23 @@ async fn main() -> anyhow::Result<()> {
         ..ServerConfig::default()
     };
 
-    let (world, mut world_task) = FixedWorld::new(world_config).spawn();
+    let (world, mut task) = World::new(world_config)?.spawn();
     let server = Server::bind(config, world).await?;
     info!(address = %server.local_addr()?, "listening, stop with Ctrl-C");
+    let (failed, failure) = oneshot::channel();
     server
         .run(async move {
             tokio::select! {
                 _ = tokio::signal::ctrl_c() => info!("stopping"),
-                result = &mut world_task => error!(?result, "the world stopped"),
+                error = task.failed() => {
+                    error!(%error, "the world stopped");
+                    let _ = failed.send(error);
+                    return;
+                }
             }
             // Connections notice that the world is gone and say goodbye to their clients.
-            world_task.abort();
+            task.stop();
         })
         .await;
-    Ok(())
+    failure.await.map_or(Ok(()), Err)
 }
