@@ -12,6 +12,7 @@
 //! block in one tick, their inputs take effect in the order given to [`Cluster::tick`], and everyone
 //! is told only the last state. None of this depends on where the borders are, so players cannot tell.
 
+mod saving;
 #[cfg(test)]
 mod tests;
 
@@ -213,12 +214,7 @@ impl Cluster {
             self.in_transit.extend(shard.transfers);
         }
         report.handoffs = self.in_transit.iter().map(|t| t.handoff).collect();
-        let spawn_chunk = self.shards[self.spawn_shard.index()]
-            .chunks
-            .get(self.spawn_column.chunk());
-        if let Some(chunk) = spawn_chunk {
-            self.spawn = flat::spawn_pose(chunk, self.spawn_column);
-        }
+        self.update_spawn();
         if cfg!(debug_assertions) {
             self.check_census();
         }

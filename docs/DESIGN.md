@@ -64,6 +64,10 @@ addresses.
 The world is flat, with a line of sand along the shard borders. Chunks are generated when needed, and
 only those that players changed are kept in memory.
 
+Changed chunks are written to disk every 30 seconds and when the server stops, one file each, by a thread
+of their own (`minecraft/src/saves.rs`). A crash loses at most the changes since the last save. The server
+refuses to start with a file it cannot load.
+
 ## What is proved
 
 `sw-verified` holds integer logic without input or output:

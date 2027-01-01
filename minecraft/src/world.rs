@@ -4,6 +4,9 @@
 //! its own bounded channel back, with one message of [`WorldUpdate`]s per tick. The world never waits
 //! for a connection: a player whose channel is full is removed, which closes the channel. Since it
 //! counts ticks, nothing that others do in a tick can fill it.
+//!
+//! The thread does not wait for the disk either. It copies changed chunks and hands them to another
+//! thread, which runs [`saves::save_all`].
 
 use std::collections::BTreeMap;
 use std::mem;
@@ -12,11 +15,14 @@ use std::time::{Duration, Instant};
 
 use sw_core::ValidatedConfig;
 use sw_shard::{Cluster, ClusterError, Input, Mode, ShardFailed};
+use sw_world::Chunk;
 use thiserror::Error;
-use tokio::sync::mpsc::error::TryRecvError;
+use tokio::sync::mpsc::error::{TryRecvError, TrySendError};
 use tokio::sync::{mpsc, oneshot};
 use tokio::task::JoinHandle;
-use tracing::{info, warn};
+use tracing::{error, info, warn};
+
+use crate::saves::{self, ChunkStore};
 
 pub use sw_shard::{Action, ChunkSnapshot, PlayerId, Pose, Profile, Update as WorldUpdate};
 
@@ -63,6 +69,10 @@ const EVENT_QUEUE: usize = 1024;
 const MAX_EVENTS_PER_TICK: usize = 4 * EVENT_QUEUE;
 /// Ticks that are late by more than this are skipped rather than made up for.
 const MAX_LAG: Duration = Duration::from_secs(1);
+/// The most that a crash can lose, plus the time that saving takes.
+pub const SAVE_INTERVAL: Duration = Duration::from_secs(30);
+/// Copying a chunk takes a few microseconds. The rest follows when these are on disk.
+const MAX_CHUNKS_PER_SAVE: usize = 256;
 
 pub struct World {
     cluster: Cluster,
@@ -77,66 +87,121 @@ struct Session {
     updates: mpsc::Sender<Vec<WorldUpdate>>,
 }
 
-/// The thread that runs a world. The world stops if this is dropped.
+/// The threads that run and save a world. The world stops if this is dropped.
 pub struct WorldTask {
     stop: oneshot::Sender<()>,
-    thread: JoinHandle<Result<(), ShardFailed>>,
+    /// Done when the world has stopped and the last save is over.
+    finished: JoinHandle<anyhow::Result<()>>,
 }
 
 impl WorldTask {
     /// Waits until the world stops because of an error.
     pub async fn failed(&mut self) -> anyhow::Error {
-        match (&mut self.thread).await {
+        match (&mut self.finished).await {
             Ok(Ok(())) => anyhow::anyhow!("nobody can reach the world any more"),
-            Ok(Err(error)) => error.into(),
+            Ok(Err(error)) => error,
             Err(error) => error.into(),
         }
     }
 
-    /// Makes the world stop after the current tick.
-    pub fn stop(self) {
+    /// Makes the world stop after the current tick, and waits until everything is saved.
+    pub async fn stop(self) -> anyhow::Result<()> {
         // An error means that it has stopped already.
         let _ = self.stop.send(());
+        self.finished.await?
     }
 }
 
 impl World {
-    pub fn new(cfg: ValidatedConfig) -> Result<Self, ClusterError> {
+    /// `chunks` are those that players changed in earlier runs.
+    pub fn new(cfg: ValidatedConfig, chunks: Vec<Chunk>) -> Result<Self, ClusterError> {
+        let tick_length = Duration::from_micros(cfg.derived.tick_budget_us);
+        let mut cluster = Cluster::new(cfg, Mode::Parallel)?;
+        cluster.load(chunks);
         Ok(Self {
-            tick_length: Duration::from_micros(cfg.derived.tick_budget_us),
-            cluster: Cluster::new(cfg, Mode::Parallel)?,
+            tick_length,
+            cluster,
             sessions: BTreeMap::new(),
             lost: Vec::new(),
         })
     }
 
-    pub fn spawn(self) -> (WorldHandle, WorldTask) {
+    /// Saves changes to `store` every `save_interval`, and when the world stops.
+    pub fn spawn(self, store: ChunkStore, save_interval: Duration) -> (WorldHandle, WorldTask) {
         let (events, inbox) = mpsc::channel(EVENT_QUEUE);
         let (stop, stopped) = oneshot::channel();
         let handle = WorldHandle {
             events,
             tick_length: self.tick_length,
         };
-        let thread = tokio::task::spawn_blocking(move || self.run(inbox, stopped));
-        (handle, WorldTask { stop, thread })
+        let (saves, batches) = mpsc::channel(1);
+        let saver = tokio::task::spawn_blocking(move || saves::save_all(&store, batches));
+        let thread =
+            tokio::task::spawn_blocking(move || self.run(inbox, stopped, &saves, save_interval));
+        let finished = tokio::spawn(async move {
+            let ran = thread.await;
+            let saved = saver.await.map_err(anyhow::Error::from);
+            let saved = saved.and_then(|result| Ok(result?));
+            if let Err(error) = &saved {
+                error!(%error, "changes to the world are lost");
+            }
+            ran??;
+            saved
+        });
+        (handle, WorldTask { stop, finished })
     }
 
     fn run(
+        self,
+        inbox: mpsc::Receiver<(PlayerId, PlayerEvent)>,
+        stopped: oneshot::Receiver<()>,
+        saves: &mpsc::Sender<Vec<ChunkSnapshot>>,
+        save_interval: Duration,
+    ) -> Result<(), ShardFailed> {
+        let result = self.tick_until_stopped(inbox, stopped, saves, save_interval);
+        let (unsaved, result) = match result {
+            Ok(mut cluster) => (cluster.take_unsaved(usize::MAX), Ok(())),
+            // Its chunks may be half-ticked. Sending nothing still repeats a save that failed.
+            Err(error) => (Vec::new(), Err(error)),
+        };
+        // If this fails, whoever awaits the saving thread learns why.
+        let _ = saves.blocking_send(unsaved);
+        result
+    }
+
+    fn tick_until_stopped(
         mut self,
         mut inbox: mpsc::Receiver<(PlayerId, PlayerEvent)>,
         mut stopped: oneshot::Receiver<()>,
-    ) -> Result<(), ShardFailed> {
+        saves: &mpsc::Sender<Vec<ChunkSnapshot>>,
+        save_interval: Duration,
+    ) -> Result<Cluster, ShardFailed> {
         let mut next = Instant::now();
+        let mut next_save = next + save_interval;
         while stopped.try_recv() == Err(oneshot::error::TryRecvError::Empty) {
             let mut events = Vec::new();
             while events.len() < MAX_EVENTS_PER_TICK {
                 match inbox.try_recv() {
                     Ok(event) => events.push(event),
                     Err(TryRecvError::Empty) => break,
-                    Err(TryRecvError::Disconnected) => return Ok(()),
+                    Err(TryRecvError::Disconnected) => return Ok(self.cluster),
                 }
             }
             self = self.tick(events)?;
+            if Instant::now() >= next_save {
+                match saves.try_reserve() {
+                    Ok(permit) => {
+                        let chunks = self.cluster.take_unsaved(MAX_CHUNKS_PER_SAVE);
+                        if chunks.len() < MAX_CHUNKS_PER_SAVE {
+                            next_save = Instant::now() + save_interval;
+                        }
+                        permit.send(chunks);
+                    }
+                    // The disk is slow. The chunks wait here until it is done.
+                    Err(TrySendError::Full(())) => {}
+                    Err(TrySendError::Closed(())) => return Ok(self.cluster),
+                }
+            }
 
             next += self.tick_length;
             let now = Instant::now();
@@ -146,7 +211,7 @@ impl World {
             }
             thread::sleep(next.saturating_duration_since(now));
         }
-        Ok(())
+        Ok(self.cluster)
     }
 
     fn tick(
@@ -224,7 +289,9 @@ mod tests {
     impl TestWorld {
         fn new() -> Self {
             let config = Config::from_toml_str(include_str!("../../config/default.toml")).unwrap();
-            Self(Some(World::new(config.validate().unwrap()).unwrap()))
+            Self(Some(
+                World::new(config.validate().unwrap(), Vec::new()).unwrap(),
+            ))
         }
 
         fn tick(&mut self, events: Vec<(PlayerId, PlayerEvent)>) {
@@ -412,7 +479,11 @@ mod tests {
     #[tokio::test]
     async fn a_failing_shard_stops_the_world_and_tells_everyone() {
         let config = Config::from_toml_str(include_str!("../../config/default.toml")).unwrap();
-        let (world, mut task) = World::new(config.validate().unwrap()).unwrap().spawn();
+        let config = config.validate().unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let (store, chunks) = ChunkStore::open(dir.path(), &config).unwrap();
+        let world = World::new(config, chunks).unwrap();
+        let (world, mut task) = world.spawn(store, SAVE_INTERVAL);
         let (updates, mut receiver) = mpsc::channel(100);
         let profile = Profile {
             uuid: Uuid::nil(),

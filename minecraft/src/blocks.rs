@@ -1,5 +1,6 @@
 //! Maps our block states to Minecraft's, and Minecraft items to the blocks they place.
 
+use std::collections::BTreeMap;
 use std::sync::LazyLock;
 
 use azalea_block::{BlockState as McBlockState, BlockTrait};
@@ -11,6 +12,31 @@ static MINECRAFT_STATES: LazyLock<Vec<McBlockState>> = LazyLock::new(|| {
         .map(|id| lookup(BlockState(id)))
         .collect()
 });
+
+static NAMES: LazyLock<Vec<String>> = LazyLock::new(|| {
+    let states = (0..BlockState::COUNT).map(BlockState);
+    states
+        .map(|state| match describe(state) {
+            (name, None) => name.to_owned(),
+            (name, Some((key, value))) => format!("{name}[{key}={value}]"),
+        })
+        .collect()
+});
+
+static STATES: LazyLock<BTreeMap<&str, BlockState>> = LazyLock::new(|| {
+    let names = NAMES.iter().map(String::as_str);
+    names.zip((0..).map(BlockState)).collect()
+});
+
+/// What Minecraft calls the state, such as `water[level=3]`, without properties that we do not have.
+/// Saved worlds contain these names, so they must not change.
+pub fn saved_name(state: BlockState) -> &'static str {
+    &NAMES[usize::from(state.0)]
+}
+
+pub fn from_saved_name(name: &str) -> Option<BlockState> {
+    STATES.get(name).copied()
+}
 
 pub fn to_minecraft(state: BlockState) -> McBlockState {
     MINECRAFT_STATES[usize::from(state.0)]
@@ -106,6 +132,66 @@ mod tests {
         for (id, official) in (0..).zip(OFFICIAL_IDS) {
             let state = BlockState(id);
             assert_eq!(to_minecraft(state).id(), official, "{}", state.name());
+        }
+    }
+
+    #[test]
+    fn saved_names_do_not_change() {
+        let mut expected: Vec<String> = [
+            "air",
+            "stone",
+            "granite",
+            "diorite",
+            "andesite",
+            "deepslate",
+            "bedrock",
+            "cobblestone",
+            "dirt",
+            "grass_block",
+            "sand",
+            "gravel",
+            "clay",
+            "coal_ore",
+            "iron_ore",
+            "gold_ore",
+            "diamond_ore",
+            "oak_log",
+            "oak_leaves",
+            "oak_planks",
+            "glass",
+            "tnt",
+            "farmland",
+            "redstone_block",
+            "fire",
+            "snow",
+            "ice",
+            "obsidian",
+        ]
+        .map(str::to_owned)
+        .into();
+        expected.extend((0..8).map(|age| format!("wheat[age={age}]")));
+        expected.extend((0..8).map(|level| format!("water[level={level}]")));
+        expected.extend([0, 2, 4, 6].map(|level| format!("lava[level={level}]")));
+        expected.extend((0..16).map(|power| format!("redstone_wire[power={power}]")));
+        expected.extend(
+            [
+                "north_south",
+                "east_west",
+                "ascending_east",
+                "ascending_west",
+                "ascending_north",
+                "ascending_south",
+                "south_east",
+                "south_west",
+                "north_west",
+                "north_east",
+            ]
+            .map(|shape| format!("rail[shape={shape}]")),
+        );
+        expected.sort_unstable();
+        assert!(STATES.keys().eq(&expected), "{:?}", STATES.keys());
+        for state in (0..BlockState::COUNT).map(BlockState) {
+            assert_eq!(from_saved_name(saved_name(state)), Some(state));
         }
     }
 

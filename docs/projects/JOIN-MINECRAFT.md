@@ -27,7 +27,7 @@ Minecraft client ── Minecraft protocol ── gateway ── in-process call
 | J1 (done) | A real client joins a fixed, flat world and walks around. No shards. | — |
 | J2 (done) | Several shards tick in one process, with players, block changes and handoffs. Scripted players test it. | V2 islands, V4 handoffs, V3 parallel tick |
 | J3 (done) | The gateway talks to the J2 cluster. The action bar shows the current shard. | J1, J2 |
-| J4 | It runs on the Linux laptop, and players join over Tailscale. | J3 |
+| J4 | What players build survives a restart (done). It runs on the Linux laptop, and players join over Tailscale. | J3 |
 
 J1 to J3 are checked by tests only. Nobody has joined a sharded world with the real client yet.
 
@@ -55,4 +55,4 @@ The first two are tests in `minecraft/tests/borders.rs`. The third is still open
 ## Not included
 
 Survival gameplay (inventory, crafting, health, mobs, redstone, fluids), the Nether and End,
-saving the world, several game versions, account checks, and running shards on several machines.
+saving players' positions, several game versions, account checks, and running shards on several machines.
