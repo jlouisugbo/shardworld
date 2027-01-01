@@ -672,11 +672,8 @@ name = "sw-core"
 version = "0.1.0"
 dependencies = [
  "proptest",
- "rand_chacha",
- "rand_core",
  "serde",
  "sw-verified",
- "tempfile",
  "thiserror",
  "toml",
 ]
@@ -690,7 +687,6 @@ dependencies = [
  "rayon",
  "sw-core",
  "sw-verified",
- "sw-world",
  "thiserror",
 ]
 
@@ -698,7 +694,7 @@ dependencies = [
 name = "sw-shard"
 version = "0.1.0"
 dependencies = [
- "rand_core",
+ "rand_chacha",
  "rayon",
  "sw-core",
  "sw-islands",
@@ -720,12 +716,7 @@ name = "sw-world"
 version = "0.1.0"
 dependencies = [
  "proptest",
- "serde",
- "serde_json",
  "sw-core",
- "sw-verified",
- "thiserror",
- "xxhash-rust",
 ]
 
 [[package]]
@@ -1058,12 +1049,6 @@ name = "wit-bindgen"
 version = "0.57.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "1ebf944e87a7c253233ad6766e082e3cd714b5d03812acc24c318f549614536e"
-
-[[package]]
-name = "xxhash-rust"
-version = "0.8.18"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "aee1b19627c7c60102ab80d3a9cbe18de90bfe03bfa6c3715447681f0e8c8af6"
 
 [[package]]
 name = "zerocopy"

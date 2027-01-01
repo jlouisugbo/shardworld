@@ -4,7 +4,6 @@ mod scripted;
 
 use sw_core::{Config, LayoutKind, ValidatedConfig};
 use sw_islands::Mode;
-use sw_world::hash_chunk;
 use uuid::Uuid;
 
 use crate::cluster::{Cluster, Input, TickReport};
@@ -62,8 +61,7 @@ fn assert_same_state(a: &Cluster, b: &Cluster) {
         }
         assert!(a.chunks.positions().eq(b.chunks.positions()));
         for pos in a.chunks.positions() {
-            let hash = |chunks: &sw_islands::ChunkMap<Box<_>>| hash_chunk(chunks.get(pos).unwrap());
-            assert_eq!(hash(&a.chunks), hash(&b.chunks), "{pos:?}");
+            assert!(a.chunks.get(pos) == b.chunks.get(pos), "{pos:?}");
         }
     }
 }

@@ -4,8 +4,6 @@ use criterion::{BenchmarkId, Criterion, criterion_group, criterion_main};
 use sw_core::{ChunkPos, ChunkRect};
 use sw_islands::{BuilderScratch, ChunkMap, IslandPlan, Mode, build_islands, tick_islands};
 
-const CHUNK_WORDS: usize = size_of::<sw_world::Chunk>() / 8;
-
 /// `count` chunks of a `side`x`side` area, in full 8x8 squares spread evenly over it.
 fn squares(count: usize, side: i32) -> Vec<ChunkPos> {
     let gap = 12;
@@ -17,21 +15,15 @@ fn squares(count: usize, side: i32) -> Vec<ChunkPos> {
     chunks.into_iter().take(count).collect()
 }
 
-/// The cost of splitting and merging: the tick itself does nothing.
+/// The cost of splitting and merging: the tick itself does nothing. Chunks are boxed, as in sw-shard.
 fn empty_tick(c: &mut Criterion) {
-    println!("a chunk is {} bytes", size_of::<sw_world::Chunk>());
-    bench_payload(c, "chunk", || [0u64; CHUNK_WORDS]);
-    bench_payload(c, "boxed_chunk", || Box::new([0u64; CHUNK_WORDS]));
-}
-
-fn bench_payload<T: Send>(c: &mut Criterion, name: &str, chunk: fn() -> T) {
-    let mut group = c.benchmark_group(format!("empty_tick/{name}"));
+    let mut group = c.benchmark_group("empty_tick");
     for (count, side) in [(1_000, 96), (10_000, 192)] {
         let active = squares(count, side);
         let mut world = ChunkMap::new();
         for x in 0..side {
             for z in 0..side {
-                assert!(world.insert(ChunkPos::new(x, z), chunk()).is_ok());
+                assert!(world.insert(ChunkPos::new(x, z), Box::new(0u64)).is_ok());
             }
         }
         let mut plan = IslandPlan::default();

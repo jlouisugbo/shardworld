@@ -14,7 +14,6 @@ workspace = true
 
 [dependencies]
 sw-core.workspace = true
-sw-world.workspace = true
 sw-verified.workspace = true
 thiserror.workspace = true
 rayon.workspace = true

@@ -3,9 +3,10 @@
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::mem;
 
-use rand_core::RngCore;
+use rand_chacha::ChaCha8Rng;
+use rand_chacha::rand_core::{RngCore, SeedableRng};
 use rayon::{ThreadPool, ThreadPoolBuilder};
-use sw_core::{BlockPos, ChunkPos, ChunkRect, LayoutKind, StreamKind, Tick, WorldRng, rng};
+use sw_core::{BlockPos, ChunkPos, ChunkRect, LayoutKind};
 use sw_islands::Mode;
 use sw_world::{BlockState, DVec3, Section};
 
@@ -83,7 +84,7 @@ impl Client {
         }
     }
 
-    fn act(&mut self, rng: &mut WorldRng) -> Vec<Action> {
+    fn act(&mut self, rng: &mut ChaCha8Rng) -> Vec<Action> {
         let Some(mut pose) = self.pose else {
             return Vec::new();
         };
@@ -140,7 +141,7 @@ impl Client {
         }
     }
 
-    fn choose_target(&mut self, pose: &Pose, rng: &mut WorldRng) {
+    fn choose_target(&mut self, pose: &Pose, rng: &mut ChaCha8Rng) {
         if pose.pos.sub(self.target).length() > 0.1 {
             return;
         }
@@ -162,7 +163,7 @@ impl Client {
         };
     }
 
-    fn change_block(&mut self, pose: &Pose, rng: &mut WorldRng) -> Action {
+    fn change_block(&mut self, pose: &Pose, rng: &mut ChaCha8Rng) -> Action {
         let mut offset = |range: u64| below(rng, 2 * range + 1) as i32 - range as i32;
         let DVec3 { x, y, z } = pose.pos;
         let feet = BlockPos::containing(x, y, z);
@@ -234,7 +235,7 @@ fn view(center: ChunkPos) -> ChunkRect {
     ChunkRect::new(x, z, x + 1, z + 1).expand(view_radius(VIEW_DISTANCE))
 }
 
-fn below(rng: &mut WorldRng, n: u64) -> u64 {
+fn below(rng: &mut ChaCha8Rng, n: u64) -> u64 {
     rng.next_u64() % n
 }
 
@@ -275,7 +276,7 @@ struct Coverage {
 }
 
 struct Script {
-    rng: WorldRng,
+    rng: ChaCha8Rng,
     clients: BTreeMap<PlayerId, Client>,
     next_id: u32,
     /// Every block that ever changed.
@@ -285,7 +286,7 @@ struct Script {
 impl Script {
     fn new(seed: u64) -> Self {
         Self {
-            rng: rng(seed, Tick::ZERO, StreamKind::Test, 0),
+            rng: ChaCha8Rng::seed_from_u64(seed),
             clients: BTreeMap::new(),
             next_id: 0,
             changed: BTreeSet::new(),

@@ -169,7 +169,7 @@ mod tests {
             checker.check(&step(10), &step(11), start, &cfg),
             Err(MoveError::TooFast)
         );
-        let later = start.plus(2);
+        let later = Tick(start.0 + 2);
         assert_eq!(checker.check(&step(10), &step(11), later, &cfg), Ok(()));
     }
 }

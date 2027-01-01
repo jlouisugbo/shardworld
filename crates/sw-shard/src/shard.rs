@@ -27,6 +27,9 @@ const VIEW_MARGIN: i32 = 1;
 /// it all at once.
 pub(crate) const MAX_EDITS_PER_TICK: usize = 40;
 
+/// Block changes stay inside their own chunk for now. This lets them reach into the next one.
+const ISLAND_BUFFER_CHUNKS: i32 = 1;
+
 #[derive(Debug, PartialEq, Eq)]
 pub struct ChunkSnapshot {
     pub pos: ChunkPos,
@@ -253,7 +256,7 @@ impl Shard {
         let active: Vec<ChunkPos> = pending.keys().copied().collect();
         build_islands(
             &active,
-            ctx.cfg.derived.island_buffer_chunks,
+            ISLAND_BUFFER_CHUNKS,
             self.rect,
             self.chunks.positions(),
             &|chunk| pending[&chunk].len() as u64,
