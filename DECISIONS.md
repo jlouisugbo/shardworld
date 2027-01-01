@@ -2,8 +2,8 @@
 
 Record one line per ambiguity resolution: `- [ticket-id] decision — reason`.
 
-Ids that start with P are tickets of the simulator this project started as. Their specs are on the
-branch `archive/full-simulator`.
+Ids that start with P are tickets of the simulator this project started as. Their specs are in the
+history up to commit `3b5cd50`.
 
 ## P0 foundations
 

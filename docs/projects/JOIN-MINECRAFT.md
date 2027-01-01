@@ -4,8 +4,8 @@
 and notices nothing. Two friends can see each other and each other's block changes on both sides
 of the border.
 
-This replaces the P0–P13 stage order of the simulator, which is on the branch
-`archive/full-simulator`.
+This replaces the P0–P13 stage order of the simulator, whose code is in the
+history up to commit `3b5cd50`.
 
 ## How it fits together
 
