@@ -1,5 +1,6 @@
 //! An azalea client to play with.
 
+use std::net::SocketAddr;
 use std::time::Duration;
 
 use azalea::core::direction::Direction;
@@ -34,7 +35,11 @@ pub struct Bot {
 
 impl Bot {
     pub async fn join(server: &TestServer, name: &str) -> Self {
-        let (client, events) = Client::join(Account::offline(name), server.address.to_string())
+        Self::join_at(server.address, name).await
+    }
+
+    pub async fn join_at(address: SocketAddr, name: &str) -> Self {
+        let (client, events) = Client::join(Account::offline(name), address.to_string())
             .await
             .unwrap();
         let mut bot = Self { client, events };

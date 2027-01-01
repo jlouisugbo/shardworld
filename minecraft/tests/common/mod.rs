@@ -3,12 +3,15 @@
 pub mod bot;
 
 use std::net::SocketAddr;
+use std::path::Path;
 use std::time::Duration;
 
 use sw_core::Config;
 use sw_minecraft::config::ServerConfig;
 use sw_minecraft::net::Server;
-use sw_minecraft::world::World;
+use sw_minecraft::saves::ChunkStore;
+use sw_minecraft::world::{SAVE_INTERVAL, World};
+use tempfile::TempDir;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
 use tokio::sync::oneshot;
@@ -19,6 +22,8 @@ pub struct TestServer {
     pub address: SocketAddr,
     stop: oneshot::Sender<()>,
     task: JoinHandle<()>,
+    /// The world of a test that does not care where it is.
+    _dir: Option<TempDir>,
 }
 
 impl TestServer {
@@ -27,19 +32,34 @@ impl TestServer {
     }
 
     pub async fn start_with(config: ServerConfig, world_config: Config) -> Self {
+        let dir = tempfile::tempdir().unwrap();
+        let mut server = Self::start_in(dir.path(), config, world_config, SAVE_INTERVAL).await;
+        server._dir = Some(dir);
+        server
+    }
+
+    pub async fn start_in(
+        dir: &Path,
+        config: ServerConfig,
+        world_config: Config,
+        save_interval: Duration,
+    ) -> Self {
         let world_config = world_config.validate().unwrap();
-        let (world, world_task) = World::new(world_config).unwrap().spawn();
+        let (store, chunks) = ChunkStore::open(dir, &world_config).unwrap();
+        let world = World::new(world_config, chunks).unwrap();
+        let (world, world_task) = world.spawn(store, save_interval);
         let server = Server::bind(config, world).await.unwrap();
         let address = server.local_addr().unwrap();
         let (stop, stopped) = oneshot::channel();
         let task = tokio::spawn(server.run(async move {
             let _ = stopped.await;
-            world_task.stop();
+            world_task.stop().await.unwrap();
         }));
         Self {
             address,
             stop,
             task,
+            _dir: None,
         }
     }
 

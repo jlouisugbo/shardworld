@@ -39,6 +39,8 @@ pub(crate) struct Shard {
     rect: ChunkRect,
     /// Only chunks that players changed. The others are generated when needed.
     pub chunks: ChunkMap<Box<Chunk>>,
+    /// Those that changed since [`crate::Cluster::take_unsaved`] last returned them.
+    pub unsaved: BTreeSet<ChunkPos>,
     pub players: Owned<Player>,
     plan: IslandPlan,
     scratch: BuilderScratch,
@@ -109,6 +111,7 @@ impl Shard {
             id,
             rect,
             chunks: ChunkMap::new(),
+            unsaved: BTreeSet::new(),
             players: Owned::new(),
             plan: IslandPlan::default(),
             scratch: BuilderScratch::default(),
@@ -286,6 +289,7 @@ impl Shard {
                 self.chunks.remove(pos);
             }
         }
+        self.unsaved.extend(changed);
         Ok(changes)
     }
 
