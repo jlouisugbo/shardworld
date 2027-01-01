@@ -22,7 +22,7 @@ echo "==> verify"
 if [[ -n "${VERUS:-}" ]] || command -v verus >/dev/null 2>&1; then
     ./scripts/verify.sh
 else
-    echo "    verus not found; skipping proofs (see docs/dev-setup.md)"
+    echo "    verus not found; skipping proofs (see docs/DEVELOPMENT.md)"
 fi
 
 echo "==> test (debug)"

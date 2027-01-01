@@ -3,7 +3,7 @@
 Record one line per ambiguity resolution: `- [ticket-id] decision — reason`.
 
 Ids that start with P are tickets of the simulator this project started as. Their specs are in the
-history up to commit `3b5cd50`.
+history up to commit `9ece4cb`.
 
 ## P0 foundations
 
@@ -26,7 +26,7 @@ history up to commit `3b5cd50`.
 - [V1] Logic worth proving lives in `sw-verified` and is proved with Verus — it checks real Rust that the workspace can call; the Rattle rewrite was dropped because verified Rattle code cannot be linked into Rust.
 - [V1] `sw-verified` holds integer logic only, and functions called from other crates have no `requires` — unverified callers could break one unnoticed.
 - [V1] `Layout::new` returns `Result` and `Layout::rect` panics on an unknown shard — it used to accept sizes that do not tile the world and return meaningless rectangles.
-- [V1] The `vstd` version is pinned to the Verus release in `docs/dev-setup.md`; upgrade both together.
+- [V1] The `vstd` version is pinned to the Verus release in `docs/DEVELOPMENT.md`; upgrade both together.
 - [V4] Handoff positions are `i64` counts of 1/256 block, rounded down - every limit is a whole number of units, so rounding down never changes a `<` or `>=` test; `hysteresis_blocks` that is not a multiple of 1/256 is an error.
 - [V4] The conversion from `f64` lives in sw-core and is unproved - Verus has little float support; a proptest compares it with the P5-T5 rules on floats.
 - [V4] A root over no shard gives `OutsideWorld`, not `Stay` - the spec does not say what to do, and a teleport caller must be able to tell.

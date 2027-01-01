@@ -10,7 +10,7 @@ use uuid::Uuid;
 use crate::cluster::{Cluster, Input, TickReport};
 use crate::player::{PlayerId, Profile};
 
-const DEFAULT: &str = include_str!("../../../../../config/default.toml");
+const DEFAULT: &str = include_str!("../../../../config/default.toml");
 /// Blocks along the side of a shard in `small_world`.
 const SIDE: f64 = 128.0;
 const GROUND: f64 = -60.0;

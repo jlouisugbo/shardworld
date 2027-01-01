@@ -78,15 +78,15 @@ and the thread pool, is tested but not proved.
 ./scripts/ci.sh --quick
 ```
 
-This runs formatting, lints, proofs and tests. [docs/dev-setup.md](docs/dev-setup.md) lists the tools it
+This runs formatting, lints, proofs and tests. [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md) lists the tools it
 needs.
 
 ## Read on
 
 - [docs/DESIGN.md](docs/DESIGN.md): how the server works
-- [DECISIONS.md](DECISIONS.md): why things are the way they are
-- [docs/projects/JOIN-MINECRAFT.md](docs/projects/JOIN-MINECRAFT.md): the goal, and what is left to do
+- [docs/DECISIONS.md](docs/DECISIONS.md): why things are the way they are
+- [docs/ROADMAP.md](docs/ROADMAP.md): the goal, and what is left to do
 
-The project started as a simulator, whose code is in the history up to commit `3b5cd50`.
+The project started as a simulator, whose code is in the history up to commit `9ece4cb`.
 
 Not affiliated with Mojang or Microsoft. Minecraft is a trademark of Microsoft.

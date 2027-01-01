@@ -5,7 +5,7 @@ and notices nothing. Two friends can see each other and each other's block chang
 of the border.
 
 This replaces the P0–P13 stage order of the simulator, whose code is in the
-history up to commit `3b5cd50`.
+history up to commit `9ece4cb`.
 
 ## How it fits together
 

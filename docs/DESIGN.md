@@ -95,4 +95,4 @@ other row of shards, so that no four shards meet in a corner.
 - World logic reads no clock and counts ticks instead. Clippy rejects clocks too, except in `sw-shard`,
   whose benchmark needs one.
 - No `unsafe`.
-- `DECISIONS.md` has the reasons behind individual choices.
+- [DECISIONS.md](DECISIONS.md) has the reasons behind individual choices.
