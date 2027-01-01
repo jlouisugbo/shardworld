@@ -28,11 +28,23 @@ pub struct Profile {
     pub name: String,
 }
 
+/// How far from the player's chunk a client needs chunks. It only draws those whose neighbors it
+/// has, so that is one more ring than it shows.
+pub fn view_radius(view_distance: u8) -> i32 {
+    i32::from(view_distance) + 1
+}
+
 /// What a player in the world can do.
 #[derive(Clone, Debug)]
 pub enum Action {
-    Move(Pose),
-    /// Asks for a chunk, and then for changes to it and players in it until `Unwatch`.
+    Move {
+        pose: Pose,
+        /// How many times the client had been told [`Update::Corrected`]. A move from before the
+        /// latest correction is ignored, since it started from a place where the player never was.
+        corrections: u32,
+    },
+    /// Asks for a chunk, and then for changes to it and players in it until `Unwatch` or until the
+    /// player is too far away. Refused if it is further from the player than they can see.
     Watch(ChunkPos),
     Unwatch(ChunkPos),
     /// Breaks a block by setting air, or places one where a replaceable block and no player is.
@@ -51,13 +63,17 @@ pub enum Update {
     Joined {
         pose: Pose,
         bounds: ChunkRect,
+        /// How far the player may see, in chunks.
+        view_distance: u8,
     },
     /// The player now belongs to this shard. Sent after `Joined` and after every handoff.
     Shard(ShardId),
     /// A move was rejected. The player is here.
     Corrected(Pose),
-    /// Sent once for every [`Action::Watch`].
+    /// Every [`Action::Watch`] is answered by either this or `ChunkRefused`, once.
     Chunk(ChunkSnapshot),
+    /// The chunk is too far from where the player is, and is not watched.
+    ChunkRefused(ChunkPos),
     BlockChanged {
         pos: BlockPos,
         state: BlockState,
@@ -88,6 +104,7 @@ pub(crate) struct Player {
     pub profile: Arc<Profile>,
     pub pose: Pose,
     pub moves: MoveChecker,
+    pub corrections: u32,
     pub watched: BTreeSet<ChunkPos>,
     pub visible: BTreeMap<PlayerId, Seen>,
     pub last_transfer: Option<Tick>,
@@ -108,6 +125,7 @@ pub(crate) struct Seen {
 pub(crate) struct News {
     pub corrected: bool,
     pub teleported: bool,
+    pub refused: Vec<ChunkPos>,
     /// Sequence numbers of block requests.
     pub requests: Vec<u32>,
 }

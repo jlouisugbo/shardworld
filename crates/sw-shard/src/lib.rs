@@ -12,6 +12,6 @@ mod shard;
 
 pub use cluster::{Cluster, ClusterError, Handoff, Input, Place, ShardFailed, TickReport};
 pub use movement::Pose;
-pub use player::{Action, PlayerId, Profile, Update};
+pub use player::{Action, PlayerId, Profile, Update, view_radius};
 pub use shard::ChunkSnapshot;
 pub use sw_islands::Mode;

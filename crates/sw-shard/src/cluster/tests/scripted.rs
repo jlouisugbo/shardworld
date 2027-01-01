@@ -1,6 +1,7 @@
 //! Random scripts for several players, run on clusters that must all agree.
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::mem;
 
 use rand_core::RngCore;
 use rayon::{ThreadPool, ThreadPoolBuilder};
@@ -8,15 +9,14 @@ use sw_core::{BlockPos, ChunkPos, ChunkRect, LayoutKind, StreamKind, Tick, World
 use sw_islands::Mode;
 use sw_world::{BlockState, DVec3, Section};
 
-use super::{GROUND, SIDE, assert_same_state, profile, small_world, start, tick};
+use super::{GROUND, SIDE, VIEW_DISTANCE, assert_same_state, profile, small_world, start, tick};
 use crate::cluster::{Cluster, Input, Place, TickReport};
 use crate::flat;
 use crate::movement::Pose;
-use crate::player::{Action, PlayerId, Update};
+use crate::player::{Action, PlayerId, Update, view_radius};
 
 const TICKS: u64 = 300;
 const SCRIPTS: u64 = 6;
-const VIEW: i32 = 2;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Role {
@@ -53,6 +53,12 @@ struct Client {
     others: BTreeMap<PlayerId, Pose>,
     sequence: u32,
     answered: u32,
+    corrections: u32,
+    refusals: usize,
+    /// What to send first in the next tick.
+    unsent: Vec<Action>,
+    /// Whether it has asked for all it should see from where it is.
+    settled: bool,
 }
 
 impl Client {
@@ -67,6 +73,10 @@ impl Client {
             others: BTreeMap::new(),
             sequence: 0,
             answered: 0,
+            corrections: 0,
+            refusals: 0,
+            unsent: Vec::new(),
+            settled: false,
         }
     }
 
@@ -74,36 +84,54 @@ impl Client {
         let Some(mut pose) = self.pose else {
             return Vec::new();
         };
-        let mut actions = Vec::new();
+        let mut actions = mem::take(&mut self.unsent);
+        self.look_around(pose.chunk(), &mut actions);
+        self.settled = true;
         for _ in 0..below(rng, 3) {
             self.choose_target(&pose, rng);
             pose.pos = step(pose.pos, self.target);
-            actions.push(Action::Move(pose));
+            self.move_to(pose, &mut actions);
             if self.role == Role::Builder || below(rng, 8) == 0 {
                 actions.push(self.change_block(&pose, rng));
             }
         }
         if below(rng, 40) == 0 {
-            let mut cheat = pose;
-            cheat.pos.x += 50.0;
-            actions.push(Action::Move(cheat));
+            // Faster than allowed, in steps that are fine one by one.
+            for _ in 0..12 {
+                pose.pos.x += 9.0;
+                self.move_to(pose, &mut actions);
+            }
         }
-        self.pose = Some(pose);
+        actions
+    }
 
-        let ChunkPos { x, z } = pose.chunk();
-        let view = ChunkRect::new(x, z, x + 1, z + 1).expand(VIEW);
-        let gone: Vec<ChunkPos> = self.asked.iter().copied().collect();
-        for chunk in gone.into_iter().filter(|&chunk| !view.contains(chunk)) {
-            self.asked.remove(&chunk);
-            self.chunks.remove(&chunk);
-            actions.push(Action::Unwatch(chunk));
-        }
-        for chunk in view.iter() {
+    /// Goes there and looks around, like a connection that believes its client.
+    fn move_to(&mut self, pose: Pose, actions: &mut Vec<Action>) {
+        self.pose = Some(pose);
+        actions.push(Action::Move {
+            pose,
+            corrections: self.corrections,
+        });
+        self.look_around(pose.chunk(), actions);
+    }
+
+    fn look_around(&mut self, center: ChunkPos, actions: &mut Vec<Action>) {
+        self.forget_out_of_view(center, actions);
+        for chunk in view(center).iter() {
             if self.asked.insert(chunk) {
                 actions.push(Action::Watch(chunk));
             }
         }
-        actions
+    }
+
+    fn forget_out_of_view(&mut self, center: ChunkPos, actions: &mut Vec<Action>) {
+        let view = view(center);
+        let asked: Vec<ChunkPos> = self.asked.iter().copied().collect();
+        for chunk in asked.into_iter().filter(|&chunk| !view.contains(chunk)) {
+            self.asked.remove(&chunk);
+            self.chunks.remove(&chunk);
+            actions.push(Action::Unwatch(chunk));
+        }
     }
 
     fn choose_target(&mut self, pose: &Pose, rng: &mut WorldRng) {
@@ -147,18 +175,30 @@ impl Client {
 
     fn hear(&mut self, update: &Update) {
         match update {
-            Update::Joined { pose, .. } | Update::Corrected(pose) => self.pose = Some(*pose),
+            Update::Joined { pose, .. } => self.pose = Some(*pose),
+            Update::Corrected(pose) => {
+                self.pose = Some(*pose);
+                self.corrections += 1;
+                self.settled = false;
+                let mut unwatched = Vec::new();
+                self.forget_out_of_view(pose.chunk(), &mut unwatched);
+                self.unsent = unwatched;
+            }
+            Update::ChunkRefused(chunk) => {
+                self.asked.remove(chunk);
+                self.refusals += 1;
+            }
             Update::Shard(_) => {}
             Update::Chunk(chunk) => {
-                assert!(self.asked.contains(&chunk.pos));
-                let sent_before = self.chunks.insert(chunk.pos, chunk.sections.clone());
-                assert!(sent_before.is_none());
+                if self.asked.contains(&chunk.pos) {
+                    self.chunks.insert(chunk.pos, chunk.sections.clone());
+                }
             }
             Update::BlockChanged { pos, state } => {
-                let sections = self
-                    .chunks
-                    .get_mut(&pos.chunk())
-                    .expect("only known chunks");
+                let Some(sections) = self.chunks.get_mut(&pos.chunk()) else {
+                    assert!(!self.settled, "only watched chunks");
+                    return;
+                };
                 let (height, local) = (pos.y + 64, pos.local());
                 sections[height as usize / 16].set(local.x, height as u8 % 16, local.z, *state);
             }
@@ -181,6 +221,11 @@ impl Client {
         let section = &self.chunks.get(&pos.chunk())?[height as usize / 16];
         Some(section.get(local.x, height as u8 % 16, local.z))
     }
+}
+
+fn view(center: ChunkPos) -> ChunkRect {
+    let ChunkPos { x, z } = center;
+    ChunkRect::new(x, z, x + 1, z + 1).expand(view_radius(VIEW_DISTANCE))
 }
 
 fn below(rng: &mut WorldRng, n: u64) -> u64 {
@@ -218,6 +263,7 @@ struct Coverage {
     acted_in_transit: usize,
     changes_across: usize,
     seen_across: usize,
+    refusals: usize,
 }
 
 struct Script {
@@ -322,10 +368,18 @@ impl Script {
                 "every request is answered"
             );
             assert!(client.asked.iter().eq(client.chunks.keys()));
+            assert!(client.asked.is_subset(&me.watched));
+            if client.settled {
+                assert_eq!(client.asked, me.watched);
+                assert_eq!(client.asked, view(me.pose.chunk()).iter().collect());
+            }
+            let limit = view(me.pose.chunk()).expand(1);
+            assert!(me.watched.iter().all(|&chunk| limit.contains(chunk)));
+            cover.refusals += client.refusals;
             let in_view: BTreeMap<PlayerId, Pose> = players
                 .iter()
                 .filter(|(id, (_, other))| {
-                    **id != client.id && client.asked.contains(&other.pose.chunk())
+                    **id != client.id && me.watched.contains(&other.pose.chunk())
                 })
                 .map(|(&id, (_, other))| (id, other.pose))
                 .collect();
@@ -455,6 +509,7 @@ fn every_mode_and_thread_count_gives_the_same_world() {
                 200,
             ),
             ("players seen across a border", cover.seen_across, 500),
+            ("chunks refused", cover.refusals, 1000),
         ] {
             assert!(count >= least, "only {count} {what} with {layout:?}");
         }

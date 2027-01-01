@@ -15,11 +15,13 @@ use sw_world::{BlockState, Chunk, DVec3, Section};
 use crate::cluster::{Handoff, Input};
 use crate::flat;
 use crate::movement::{MoveChecker, MoveError, Pose};
-use crate::player::{Action, News, Player, PlayerId, PublicPlayer, Seen, Update};
+use crate::player::{Action, News, Player, PlayerId, PublicPlayer, Seen, Update, view_radius};
 
 /// How far a creative player's eyes may be from the center of a block they change.
 const BLOCK_REACH: f64 = 7.0;
 const EYE_HEIGHT: f64 = 1.62;
+/// A client may ask for chunks this much further away than it can need.
+const VIEW_MARGIN: i32 = 1;
 
 #[derive(Debug, PartialEq, Eq)]
 pub struct ChunkSnapshot {
@@ -43,6 +45,7 @@ pub(crate) struct Context<'a> {
     pub cfg: &'a ValidatedConfig,
     pub rules: &'a HandoffRules,
     pub now: Tick,
+    pub view_distance: u8,
     pub spawn: Pose,
     pub mode: Mode,
 }
@@ -130,6 +133,7 @@ impl Shard {
                         moves: MoveChecker::new(ctx.cfg, ctx.now),
                         watched: BTreeSet::new(),
                         visible: BTreeMap::new(),
+                        corrections: 0,
                         last_transfer: None,
                         announced: None,
                         news: News::default(),
@@ -142,8 +146,16 @@ impl Shard {
                     assert!(removed.is_some(), "{id:?} belongs to {}", self.id);
                 }
                 Input::Act(action) => update(&mut self.players, id, |player| match action {
-                    Action::Move(to) => move_to(player, to, ctx),
+                    Action::Move { pose, corrections } => {
+                        if corrections == player.corrections {
+                            move_to(player, pose, ctx);
+                        }
+                    }
                     Action::Watch(chunk) => {
+                        if !can_watch(&player.pose, chunk, ctx) {
+                            player.news.refused.push(chunk);
+                            return;
+                        }
                         player.watched.insert(chunk);
                         applied.watches.push(Watch {
                             order,
@@ -290,6 +302,7 @@ impl Shard {
                     send(Update::Joined {
                         pose: player.pose,
                         bounds: ctx.cfg.layout().world_rect(),
+                        view_distance: ctx.view_distance,
                     });
                 }
                 if player.announced != Some(self.id) {
@@ -300,6 +313,9 @@ impl Shard {
                     send(Update::Corrected(player.pose));
                 }
                 show_blocks(player, chunks, changes, &mut send);
+                for chunk in news.refused {
+                    send(Update::ChunkRefused(chunk));
+                }
                 for sequence in news.requests {
                     send(Update::BlockRequestDone { sequence });
                 }
@@ -332,17 +348,32 @@ fn update(players: &mut Owned<Player>, id: PlayerId, change: impl FnOnce(&mut Pl
 }
 
 fn move_to(player: &mut Player, to: Pose, ctx: &Context) {
+    let before = player.pose.chunk();
     match player.moves.check(&player.pose, &to, ctx.now, ctx.cfg) {
         Ok(()) => player.pose = to,
         Err(MoveError::FellOut) => {
             player.pose = ctx.spawn;
+            player.corrections += 1;
             player.news.corrected = true;
             player.news.teleported = true;
         }
         Err(MoveError::NotFinite | MoveError::OutsideWorld | MoveError::TooFast) => {
+            player.corrections += 1;
             player.news.corrected = true;
         }
     }
+    let Player { pose, watched, .. } = player;
+    if pose.chunk() != before {
+        watched.retain(|&chunk| can_watch(pose, chunk, ctx));
+    }
+}
+
+/// Where the client says it looks does not matter, only where the player is.
+fn can_watch(player: &Pose, chunk: ChunkPos, ctx: &Context) -> bool {
+    let ChunkPos { x, z } = player.chunk();
+    ChunkRect::new(x, z, x + 1, z + 1)
+        .expand(view_radius(ctx.view_distance) + VIEW_MARGIN)
+        .contains(chunk)
 }
 
 fn can_reach(player: &Pose, pos: BlockPos) -> bool {

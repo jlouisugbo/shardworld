@@ -67,6 +67,8 @@ pub enum Place {
 pub enum ClusterError {
     #[error("{0} shards are more than the {MAX_SHARDS} a cluster can have")]
     TooManyShards(u32),
+    #[error("view_distance_chunks = {0} is more than 255")]
+    ViewDistance(i32),
     #[error(transparent)]
     Seams(#[from] HandoffError),
 }
@@ -84,6 +86,7 @@ pub struct Cluster {
     cfg: ValidatedConfig,
     rules: HandoffRules,
     mode: Mode,
+    view_distance: u8,
     /// The last tick that ran.
     now: Tick,
     shards: Vec<Shard>,
@@ -101,11 +104,14 @@ impl Cluster {
         if layout.shard_count() > MAX_SHARDS {
             return Err(ClusterError::TooManyShards(layout.shard_count()));
         }
+        let view_distance = cfg.world.view_distance_chunks;
         let spawn_column = flat::spawn_column(layout);
         let spawn_chunk = spawn_column.chunk();
         Ok(Self {
             rules: HandoffRules::new(&cfg.seams)?,
             mode,
+            view_distance: u8::try_from(view_distance)
+                .map_err(|_| ClusterError::ViewDistance(view_distance))?,
             now: Tick::ZERO,
             shards: layout
                 .shards()
@@ -146,6 +152,7 @@ impl Cluster {
             cfg: &self.cfg,
             rules: &self.rules,
             now: self.now,
+            view_distance: self.view_distance,
             spawn: self.spawn,
             mode: self.mode,
         };

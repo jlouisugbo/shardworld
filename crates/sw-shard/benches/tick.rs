@@ -33,7 +33,10 @@ impl Walker {
             self.speed = -self.speed;
         }
         self.pose.pos.x += self.speed;
-        let mut actions = vec![Action::Move(self.pose)];
+        let mut actions = vec![Action::Move {
+            pose: self.pose,
+            corrections: 0,
+        }];
 
         let ChunkPos { x, z } = self.pose.chunk();
         let view = ChunkRect::new(x, z, x + 1, z + 1).expand(VIEW);

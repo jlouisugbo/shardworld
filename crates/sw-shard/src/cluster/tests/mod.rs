@@ -13,6 +13,7 @@ const DEFAULT: &str = include_str!("../../../../../config/default.toml");
 /// Blocks along the side of a shard in `small_world`.
 const SIDE: f64 = 128.0;
 const GROUND: f64 = -60.0;
+const VIEW_DISTANCE: u8 = 2;
 const COOLDOWN: u64 = 10;
 
 /// Three by three shards of 8 chunks, or the same world as a single shard. The spawn is at
@@ -22,6 +23,7 @@ fn small_world(layout: LayoutKind, grid: i32) -> ValidatedConfig {
     cfg.world.size_blocks = 3 * SIDE as i32;
     cfg.world.region_size_chunks = 4;
     cfg.world.height_blocks = 32;
+    cfg.world.view_distance_chunks = VIEW_DISTANCE.into();
     cfg.shard.layout = layout;
     cfg.shard.grid_w = grid;
     cfg.shard.grid_h = grid;
