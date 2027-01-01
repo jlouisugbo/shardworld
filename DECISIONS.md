@@ -2,73 +2,24 @@
 
 Record one line per ambiguity resolution: `- [ticket-id] decision — reason`.
 
-## Toolchain (setup, 2026-09-24)
-
-| Tool | Status |
-| --- | --- |
-| cargo | available — 1.98.1 (≥ 1.95 required) |
-| rustc | available — 1.98.1 |
-| cargo clippy | available — 0.1.98 |
-| cargo fmt (rustfmt) | available — 1.9.0-stable |
-| cargo-deny | available — 0.20.2 (installed during setup) |
-| docker | available — 29.4.0 |
-| toxiproxy | gated, not run — not on PATH |
-| tc (netem) | gated, not run — not on PATH (macOS; also requires root on Linux) |
-| ip (netem) | gated, not run — not on PATH (macOS) |
-| cargo +nightly | available — 1.100.0-nightly (cargo-fuzz gate) |
-
-Env-gated test flags (from `docs/projects/00-INDEX.md`): `SW_PROCESS_TESTS=1`, `SW_TOXIPROXY=1`, `SW_NETEM=1` (root, Linux), `SW_POSTGRES_URL=…` — none exercised at setup.
+Ids that start with P are tickets of the simulator this project started as. Their specs are on the
+branch `archive/full-simulator`.
 
 ## P0 foundations
 
-- [template] <what was chosen> — <one-line reason>
-- [P0-T1] Hash ban = disallowed_types on HashMap/HashSet + disallowed_methods on iterators in the four world crates; lookups via LookupMap/LookupSet — for-loops slip past method bans.
-- [P0-T1] Wall-clock ban via clippy.toml in sw-core, sw-world, sw-rules, sw-islands, sw-weather; sw-shard exempt for pacing.
+- [P0-T1] Hash ban = disallowed_types on HashMap/HashSet + disallowed_methods on iterators in sw-world, sw-islands and sw-shard — for-loops slip past method bans.
+- [P0-T1] Wall-clock ban via clippy.toml in sw-core, sw-world and sw-islands; sw-shard is exempt because its benchmark measures time.
 - [P0-T1] Lint acceptance is scripts/lint-probe.sh with a `lint-probe` feature per world crate.
 - [P0-T1] Clippy pedantic subset = explicit list in root Cargo.toml.
-- [P0-T1] Toolchain 1.95.0 pinned in CI and rust-version; no rust-toolchain.toml.
-- [P0-T1] tests/ is the workspace crate sw-tests.
-- [P0-T1] Dependency wiring as in the table above.
-- [P0-T1] cargo deny advisories need network; offline fallback in scripts/ci.sh.
-- [P0-T2] Chunk size and section height are sw-core constants validated == 16.
+- [P0-T1] Toolchain 1.95.0 pinned in CI and rust-version; no rust-toolchain.toml in the main workspace.
 - [P0-T2] World must equal grid × shard size exactly on both axes (square world).
-- [P0-T2] checkpoint_interval default 400 (sim); 6000 goes in a production profile.
-- [P0-T2] Heartbeat, failure timeout, max group size, island weights are config values.
-- [P0-T2] R includes block_update_spread in the max.
-- [P0-T2] Crate-owned config sections via Config::ext + ext_section.
-- [P0-T2] Overrides may only change existing keys.
 - [P0-T3] Brick offset = half shard rounded down to whole regions; odd rows hold grid_w+1 shards; row-major ids.
-- [P0-T3] Neighbors computed geometrically from rects (edge or corner contact).
 - [P0-T3] ShardId is u8, max 256 shards.
-- [P0-T3] Morton: sign-bit bias, x even bits, big-endian bytes.
-- [P0-T3] RNG key = (seed, tick, kind, id); re-derived per tick, no stored RNG position.
-- [P0-T3] StreamKind discriminants are world format; golden test locks them.
 
 ## P1 world model
 
-- [P1-T1] Block registry (74 states, ids in P01 spec) is content data in code, not config.
+- [P1-T1] Block registry (74 states) is content data in code, not config.
 - [P1-T1] Palettes never shrink or reorder during play; growth stops at 7 bits for 74 distinct states (2^7=128 slots).
-- [P1-T2] Entity kind dimensions/health live in `[entity_kinds]` config owned by sw-world.
-- [P1-T2] "RNG stream position" needs no field: entity RNG is re-derived per tick from (seed, tick, Entity, id).
-- [P1-T2] Leashed entities join their holder's group; group root = holder's bottom vehicle; cycles return smallest id.
-- [P1-T2] Spatial grid query expands cell range by ±1 to catch entities whose AABB reaches from a neighboring cell.
-- [P1-T3] World hash uses explicit `Canon` encoding (not serde); heightmap/grid/tags excluded, next_seq included.
-- [P1-T3] Golden chunk hash pinned: 0e5d86c39057b708c5cc3d822f9ecb4e.
-
-## P4 messages and network
-
-- [P4-T1a] ActorId numeric order Gateway(100+g) < Shard(1000+s) < Coordinator(10000); makes "lower dials higher" match the port plan.
-- [P4-T1a] TickDone(N) is the last Msg inside tick N's envelope on each link (not a separate frame).
-- [P4-T1a] Minimal Control-only Msg enum until P4-T1b adds the full catalog.
-- [P4-T2] Emulator jitter is uniform in [−j, +j] (mean = base); reorder adds uniform extra delay.
-- [P4-T3] One emulator timer thread per undirected topology link so large layouts do not share one queue.
-- [P4-T3] ping_pong RTT is elapsed time from Ping send to Pong delivery (timer-wheel deliver_at at inbound handoff); mean per link class within 10% of 2 × base.
-
-## P11 weather
-
-- [P11-T1] OpenSimplex2 hand-ported from the CC0 reference (`OpenSimplex2.java` / `rust/fast.rs`) with f64 API and i64 wrapping arithmetic.
-- [P11-T1] Wind is a closed-form sum of sinusoids so W(t) is O(1) for any tick; libm cross-platform equality not required in v1.
-- [P11-T1] Lattice points are global (multiples of `lattice_spacing_blocks`), so shards agree bit for bit.
 
 ## Verified core (Verus)
 
@@ -96,8 +47,7 @@ Env-gated test flags (from `docs/projects/00-INDEX.md`): `SW_PROCESS_TESTS=1`, `
 - [V3] A world is an `Owned<T>` keyed by a proved order-preserving `chunk_key`, and `split`/`merge` are loops over `Owned::detach` and `receive` - those are already proved to change everything or nothing.
 - [V3] `split` returns a separate `Split<T>` type that keeps the checked footprints - a world with chunks missing cannot be used as a whole one, and `merge` can only fail if the pieces themselves are wrong.
 - [V3] A tick is modelled as a function of the island number and its piece; that the closure is one (no clocks, atomics, locks or shared RNG) and that rayon runs it once per piece is assumed - Verus sees neither.
-- [V3] `tick_islands` lives in `sw-islands`, not `sw-shard` - it needs only `IslandPlan` and `sw-verified`, while `sw-shard` pulls in networking and storage.
-- [V3] Entities move inside their chunk and get no split of their own - `sw_world::Chunk` already stores them, and a second owner could disagree with the first.
+- [V3] `tick_islands` lives in `sw-islands`, not `sw-shard` - it needs only `IslandPlan` and `sw-verified`.
 - [V3] A panicking tick is caught: the other islands still tick, all chunks go back, and that island's output is an `IslandPanic` - its chunks may be half ticked, so the caller must stop the shard or restore them. Undoing the tick would mean copying every footprint every tick.
 - [V3] Islands are handed out with `par_bridge`, not `into_par_iter` as in P3-T4 - `into_par_iter` halves the list, so it does not start the heaviest islands first.
 - [V3] A schedule that does not list every island exactly once is an error - skipping an island would silently freeze its chunks.
@@ -116,7 +66,6 @@ Env-gated test flags (from `docs/projects/00-INDEX.md`): `SW_PROCESS_TESTS=1`, `
 - [J1] Creative mode with noon fixed - no survival systems needed.
 - [J1] Generate flat chunks on demand and keep only changed ones - the full 288 x 288 chunks would take gigabytes.
 - [J1] Compute sky light per column - exact for the flat world, too dark under overhangs; real light propagation can come with real terrain.
-- [J1] No compression - the server is for loopback and private networks, and it can be added in `Connection` alone.
 - [J2] A tick has three steps with a barrier after each: players' inputs, block changes and chunk requests, then views and handoffs - a transfer is only ever pending between two ticks, so input is routed after it arrived and never meets a player in transit.
 - [J2] Block requests for the player's own shard and for others take the same path and run in the same tick - what players see does not depend on where the borders are, and a test compares it with a single shard. P5's one-tick delay would only matter between processes.
 - [J2] Within a tick all moves come before all block changes, and block changes take effect in the order of the inputs - both are the same on every shard. So a block is refused where a player ends up in that tick, even if the placing was sent first.
@@ -142,3 +91,32 @@ Env-gated test flags (from `docs/projects/00-INDEX.md`): `SW_PROCESS_TESTS=1`, `
 - [J3] A player can change 40 blocks per tick; further requests are refused but answered - holding a button changes a block every 4 or 5 ticks and fast clicking about one per tick, so this is a second of both buttons, which a network stall delivers at once.
 - [J3] An edit that leaves a block as it is counts as no change, and a position is told once per tick with its last state - the cost for others then depends on how many blocks changed, not on how many requests there were.
 - [J3] No extra limit per player on the shared event queue - a connection has only one event waiting at a time and the queue is first come, first served, so a flood delays others by a few ticks at most. With 28 clients at the frame limit, an honest player's edits were answered in 70 to 130 ms.
+- [J4] One file per changed chunk, replaced by writing a temporary file, syncing it, renaming it, and syncing the directory once per save - each chunk is then whole at any moment without a journal or database, and a save writes only what changed.
+- [J4] Saved blocks are named as Minecraft names them, such as `water[level=3]` - `BlockState` is an index into a table in the source, so inserting a block renumbers the others, and its own names are the same for all levels of water. A test pins the names.
+- [J4] A chunk is saved whole, as runs of equal blocks - a list of differences would change meaning whenever the generated terrain does, for example with the shard grid. A flat chunk takes about 100 bytes.
+- [J4] XXH3 as the checksum - it is fast and well known. It is there for accidents; decoding checks everything again, so a forged file is refused or loads as some chunk.
+- [J4] The server refuses to start with a file it cannot load, also one that does not fit the configured world - going on would generate the chunk again and overwrite what was built there.
+- [J4] The lock is on the directory itself, with `File::try_lock` - the system releases it when a process dies, so no stale lock file can keep a server from starting.
+- [J4] `Cluster::take_unsaved` hands out snapshots of changed chunks and the saving thread owns them until they are on disk - a failed save then needs nothing from the tick thread, and `sw-shard` stays free of files and clocks. Newer copies replace older ones that wait.
+- [J4] The tick thread hands over at most 256 chunks at once, and nothing while another batch waits - a snapshot is only a pointer, but a chunk that changes again before it is on disk must be copied. Saving 256 took 2 s on a laptop with load average above 30.
+- [J4] After a shard fails, chunks that were not handed over yet are not saved - they may be half-ticked. At most that loses what a crash loses.
+- [J4] `tempfile` for tests in `minecraft/` - nothing that ships depends on it.
+- [J4] A chunk's sections are one `Arc<[Section]>`, copied by the next change only if a snapshot still holds them, and a snapshot is a second pointer to them - copying and generating chunks took nearly all of a tick in which many players load chunks.
+- [J4] Untouched chunks share their blocks: there is one kind for every set of sides with a shard border and one outside the world, each generated when first needed. At most 17 kinds of about 50 KB, kept for good.
+- [J4] No chunk is generated or encoded for the world on other threads - with shared blocks, answering a request takes under 1 µs.
+- [J4] Connections share encoded chunk packets, found by the address of the sections, and write the position into a copy. Sections behind an `Arc` never change, and the cache holds a `Weak` to them so that the address is not reused, so an old packet cannot be found for new blocks.
+- [J4] The cache holds 16 MB of packets, about 2300 flat chunks, and forgets the oldest first. Each entry also keeps the emptied allocation of its sections, 1 to 2 KB.
+- [J4] Connections ask for chunks once per tick at the rate the client reported, with up to 10 batches unacknowledged, like the official server - before, the next batch waited for the last to be acknowledged, so 150 ms of latency left holes next to a player at top speed. This replaces the J3 rule for batches without chunks.
+- [J4] The chunks that arrive in one tick are one batch - the client only needs to know where a batch starts and ends, and this needs no bookkeeping of which request belongs to which batch.
+- [J4] With 32 players who each load 64 chunks per tick, the most the protocol allows, a tick takes 0.7 ms instead of 18 (median), and 0.9 to 2.1 ms instead of 26 to 54 at worst - `cargo bench -p sw-shard --bench chunks`, four runs each in turn on a 10-core laptop. In a fifth, with a load average of 34, the worst was 11 ms instead of 431. Encoding a chunk takes 28 µs, and 0.1 µs when it is known.
+- [J4] `MAX_EVENTS_PER_TICK` stays - when 32 clients load their whole view again and again in step it limits them to about 700 chunks per second each, and players who fly need 115.
+- [J5] Packets from 256 bytes up are compressed with zlib at its fastest level - the threshold is the official server's default. The cache keeps packets uncompressed, because the position inside differs, and each connection compresses its own.
+- [J5] The limit on a client's packets holds before and after decompression - a few hundred bytes can claim to be megabytes.
+- [J5] Tick times are logged every 200 ticks at the debug level - they are for measuring, and a server nobody measures should not fill its log.
+
+## Simulator removed
+
+- The configuration holds only what the server reads, and unknown sections are errors like unknown keys - a setting without effect misleads whoever changes it.
+- The halo must be at least as wide as the hysteresis - if it were narrower, everyone past the hysteresis would be past the halo too, and the cooldown would never hold. It no longer has to cover explosions and signals, which are gone.
+- The island buffer is a constant of `sw-shard` instead of being derived from reach limits - block changes are the only thing that ticks.
+- `hash_chunk` is gone, and tests compare chunks directly - all clusters in a test get the same edits in the same order, so their palettes agree too.

@@ -37,6 +37,28 @@ An address in your home network, such as `192.168.1.5`, works the same way.
 therefore refuses to start on an address that is not loopback, private or Tailscale. `RUST_LOG=debug`
 shows more, including packets it could not read.
 
+## What players build is kept
+
+`--world <dir>` names the directory of the world. The default is `data/world` next to this file, which
+git ignores. The server creates it if it is not there.
+
+- It has one file per chunk that players changed, called `<x>.<z>.chunk`. All other chunks are
+  generated, so deleting a file while the server is stopped resets that chunk.
+- Changes are saved every 30 seconds, and when the server stops because of Ctrl-C or SIGTERM. If the
+  last save fails, the server says so and exits with status 1.
+- If the server or the machine crashes, the changes since the last save are lost, which are those of
+  the last 30 seconds plus the time a save takes. Each chunk is as it was after one of its saves, but
+  something built across chunks can be half there.
+- A save that fails is logged and repeated 30 seconds later. Until then, the changes are only in memory.
+- The server does not start if a file is damaged, comes from a newer version, or does not fit the
+  configured height and size of the world. It names the file and leaves it as it is. Restore it from a
+  backup, or move it away to get the generated chunk back.
+- Only one server can use a directory at a time.
+- The number and layout of shards can change between runs. Chunks that were saved keep the sand that
+  marked a border back then.
+
+To make a backup, stop the server and copy the directory. Players' positions are not saved.
+
 ## Check it with the real client
 
 Automated checks cannot see the screen, so a person has to do this. It takes about ten minutes.
@@ -68,6 +90,7 @@ Automated checks cannot see the screen, so a person has to do this. It takes abo
     the same name cannot be in the world together: the second replaces the first.
 13. Press Ctrl-C in the server's terminal. The client should show a message that starts with "The
     server stopped".
+14. Start the server again and join. The blocks you placed and broke should be as you left them.
 
 If something fails, note the step, the text on the client's screen, the server's output with
 `RUST_LOG=debug`, and the client's `logs/latest.log`.
@@ -78,8 +101,8 @@ If something fails, note the step, the text on the client's screen, the server's
 cargo test
 ```
 
-`tests/join.rs` and `tests/borders.rs` play with azalea bots, and `tests/robustness.rs` sends hostile
-bytes. The bots cross a border 100 times each way, which takes about a minute.
+`tests/join.rs` and `tests/borders.rs` play with azalea bots, `tests/robustness.rs` sends hostile
+bytes, and `tests/saving.rs` stops, kills and restarts servers. The bots cross a border 100 times each way, which takes about a minute.
 
 The bots use the same protocol library as the server, so they cannot see mistakes in it.
 `tools/OfficialCodecCheck.java` can: it joins a running server and reads everything with the classes in
@@ -106,13 +129,14 @@ java -cp "classes:$CP" OfficialCodecCheck 127.0.0.1 25565   # with our server ru
   `WorldHandle`). Its thread ticks the shards 20 times a second and never waits for a client.
 - `crates/sw-shard` in the main workspace has the shards. It decides which moves are possible, which
   shard owns a player, and what each player may see.
+- `src/saves.rs` reads and writes the world's directory, on a thread of its own. `src/saves/format.rs`
+  describes the files.
 - `src/blocks.rs` maps our block states to Minecraft's.
 
 ## Not there yet
 
 - Light is computed per column. After you build an overhang and reload the chunk, the space under it is
   darker than it should be.
-- Changes to blocks are lost when the server stops, and nothing reacts to them: sand floats, fluids
-  stay.
+- Nothing reacts to changed blocks: sand floats, fluids stay.
 - No chat, commands, pick-block, swapping hands, or arm and sneak animations.
-- The traffic is neither compressed nor encrypted.
+- The traffic is not encrypted.

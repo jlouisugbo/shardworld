@@ -27,11 +27,14 @@ const VIEW_MARGIN: i32 = 1;
 /// it all at once.
 pub(crate) const MAX_EDITS_PER_TICK: usize = 40;
 
+/// Block changes stay inside their own chunk for now. This lets them reach into the next one.
+const ISLAND_BUFFER_CHUNKS: i32 = 1;
+
 #[derive(Debug, PartialEq, Eq)]
 pub struct ChunkSnapshot {
     pub pos: ChunkPos,
-    /// From the bottom of the world up.
-    pub sections: Vec<Section>,
+    /// From the bottom of the world up. Chunks with the same blocks may share them.
+    pub sections: Arc<[Section]>,
 }
 
 pub(crate) struct Shard {
@@ -39,6 +42,8 @@ pub(crate) struct Shard {
     rect: ChunkRect,
     /// Only chunks that players changed. The others are generated when needed.
     pub chunks: ChunkMap<Box<Chunk>>,
+    /// Those that changed since [`crate::Cluster::take_unsaved`] last returned them.
+    pub unsaved: BTreeSet<ChunkPos>,
     pub players: Owned<Player>,
     plan: IslandPlan,
     scratch: BuilderScratch,
@@ -47,6 +52,7 @@ pub(crate) struct Shard {
 /// What all shards share during a tick.
 pub(crate) struct Context<'a> {
     pub cfg: &'a ValidatedConfig,
+    pub untouched: &'a flat::Untouched,
     pub rules: &'a HandoffRules,
     pub now: Tick,
     pub view_distance: u8,
@@ -109,6 +115,7 @@ impl Shard {
             id,
             rect,
             chunks: ChunkMap::new(),
+            unsaved: BTreeSet::new(),
             players: Owned::new(),
             plan: IslandPlan::default(),
             scratch: BuilderScratch::default(),
@@ -219,8 +226,8 @@ impl Shard {
             .map(|watch| {
                 let pos = watch.chunk;
                 let sections = match self.chunks.get(pos) {
-                    Some(chunk) => chunk.sections().to_vec(),
-                    None => flat::chunk(pos, ctx.cfg).sections().to_vec(),
+                    Some(chunk) => chunk.shared_sections(),
+                    None => ctx.untouched.sections(pos, ctx.cfg),
                 };
                 (watch, ChunkSnapshot { pos, sections })
             })
@@ -253,7 +260,7 @@ impl Shard {
         let active: Vec<ChunkPos> = pending.keys().copied().collect();
         build_islands(
             &active,
-            ctx.cfg.derived.island_buffer_chunks,
+            ISLAND_BUFFER_CHUNKS,
             self.rect,
             self.chunks.positions(),
             &|chunk| pending[&chunk].len() as u64,
@@ -286,6 +293,7 @@ impl Shard {
                 self.chunks.remove(pos);
             }
         }
+        self.unsaved.extend(changed);
         Ok(changes)
     }
 

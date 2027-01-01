@@ -9,5 +9,4 @@ pub mod coords;
 pub mod handoff;
 pub mod islands;
 pub mod layout;
-pub mod morton;
 pub mod tick;

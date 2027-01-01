@@ -5,18 +5,8 @@ members = [
     "crates/sw-verified",
     "crates/sw-core",
     "crates/sw-world",
-    "crates/sw-rules",
-    "crates/sw-weather",
     "crates/sw-islands",
-    "crates/sw-proto",
-    "crates/sw-net",
-    "crates/sw-store",
     "crates/sw-shard",
-    "crates/sw-gateway",
-    "crates/sw-coord",
-    "crates/sw-sim",
-    "bin/sw",
-    "tests",
 ]
 
 [workspace.package]
@@ -30,28 +20,12 @@ publish = false
 sw-verified = { path = "crates/sw-verified" }
 sw-core = { path = "crates/sw-core" }
 sw-world = { path = "crates/sw-world" }
-sw-rules = { path = "crates/sw-rules" }
-sw-weather = { path = "crates/sw-weather" }
 sw-islands = { path = "crates/sw-islands" }
-sw-proto = { path = "crates/sw-proto" }
-sw-net = { path = "crates/sw-net" }
-sw-store = { path = "crates/sw-store" }
-sw-shard = { path = "crates/sw-shard" }
-sw-gateway = { path = "crates/sw-gateway" }
-sw-coord = { path = "crates/sw-coord" }
-sw-sim = { path = "crates/sw-sim" }
 serde = { version = "1", features = ["derive"] }
 toml = "0.9"
 thiserror = "2"
-rand_core = "0.9"
 rand_chacha = "0.9"
-clap = { version = "4", features = ["derive"] }
 proptest = "1"
-tempfile = "3"
-xxhash-rust = { version = "0.8", features = ["xxh3"] }
-serde_json = "1"
-bincode = { version = "2", features = ["serde"] }
-crossbeam-channel = "0.5"
 rayon = "1"
 criterion = "0.5"
 uuid = { version = "1", default-features = false }

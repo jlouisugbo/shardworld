@@ -1,15 +1,9 @@
-use std::fmt;
-
-use serde::{Deserialize, Serialize};
 use sw_verified::coords::{chunk_of, local_of};
 use sw_verified::islands::Pos;
 
-use crate::morton::MortonKey;
-
 pub use sw_verified::coords::CHUNK_SIZE;
-pub const SECTION_HEIGHT: i32 = 16;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct BlockPos {
     pub x: i32,
     pub y: i32,
@@ -53,14 +47,14 @@ impl BlockPos {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct LocalBlockPos {
     pub x: u8,
     pub y: i32,
     pub z: u8,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct ChunkPos {
     pub x: i32,
     pub z: i32,
@@ -98,13 +92,6 @@ impl ChunkPos {
         self.z * CHUNK_SIZE
     }
 
-    pub fn region(self, region_chunks: i32) -> RegionPos {
-        RegionPos {
-            x: self.x.div_euclid(region_chunks),
-            z: self.z.div_euclid(region_chunks),
-        }
-    }
-
     pub fn chebyshev(self, other: Self) -> i32 {
         let dx = (self.x - other.x).abs();
         let dz = (self.z - other.z).abs();
@@ -117,23 +104,9 @@ impl ChunkPos {
             z: self.z + dz,
         }
     }
-
-    pub fn morton(self) -> MortonKey {
-        MortonKey::encode(self)
-    }
-
-    pub fn stream_id(self) -> u64 {
-        self.morton().0
-    }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
-pub struct RegionPos {
-    pub x: i32,
-    pub z: i32,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct ChunkRect {
     pub x0: i32,
     pub z0: i32,
@@ -148,31 +121,6 @@ impl ChunkRect {
 
     pub fn contains(self, chunk: ChunkPos) -> bool {
         chunk.x >= self.x0 && chunk.x < self.x1 && chunk.z >= self.z0 && chunk.z < self.z1
-    }
-
-    pub fn width(self) -> i32 {
-        self.x1 - self.x0
-    }
-
-    pub fn height(self) -> i32 {
-        self.z1 - self.z0
-    }
-
-    pub fn is_empty(self) -> bool {
-        self.x0 >= self.x1 || self.z0 >= self.z1
-    }
-
-    pub fn touches(self, other: Self) -> bool {
-        self.x0 <= other.x1 && other.x0 <= self.x1 && self.z0 <= other.z1 && other.z0 <= self.z1
-    }
-
-    pub fn intersect(self, other: Self) -> Self {
-        Self {
-            x0: self.x0.max(other.x0),
-            z0: self.z0.max(other.z0),
-            x1: self.x1.min(other.x1),
-            z1: self.z1.min(other.z1),
-        }
     }
 
     pub fn expand(self, n: i32) -> Self {
@@ -216,12 +164,6 @@ impl Iterator for ChunkRectIter {
     }
 }
 
-impl fmt::Display for ChunkRect {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "[{},{})×[{},{})", self.x0, self.x1, self.z0, self.z1)
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -244,34 +186,12 @@ mod tests {
     }
 
     #[test]
-    fn rect_touching_edge_corner_gap() {
-        let a = ChunkRect::new(0, 0, 4, 4);
-        let edge = ChunkRect::new(4, 0, 8, 4);
-        let corner = ChunkRect::new(4, 4, 8, 8);
-        let gap = ChunkRect::new(5, 0, 8, 4);
-        let overlap = ChunkRect::new(2, 2, 6, 6);
-
-        assert!(a.touches(edge));
-        assert!(a.touches(corner));
-        assert!(!a.touches(gap));
-        assert!(a.touches(overlap));
-    }
-
-    #[test]
     fn block_chunk_local_round_trip() {
         let block = BlockPos::new(100, 64, -33);
         let chunk = block.chunk();
         let local = block.local();
         let back = BlockPos::from_chunk_local(chunk, local);
         assert_eq!(block, back);
-    }
-
-    #[test]
-    fn chunk_region_containment() {
-        let chunk = ChunkPos::new(33, -1);
-        let region = chunk.region(32);
-        assert_eq!(region, RegionPos { x: 1, z: -1 });
-        assert!(ChunkRect::new(32, -32, 64, 0).contains(chunk));
     }
 
     proptest! {

@@ -3,16 +3,14 @@
 mod common;
 
 use std::collections::BTreeSet;
-use std::io::Cursor;
 use std::time::Duration;
 
 use azalea::prelude::*;
-use azalea_buf::Ctx;
 use azalea_core::direction::Direction;
 use azalea_core::position::{BlockPos, Vec3};
 use azalea_protocol::common::movements::MoveFlags;
-use azalea_protocol::packets::Packet;
 use azalea_protocol::packets::common::s_keep_alive::ServerboundKeepAlive;
+use azalea_protocol::packets::game::ClientboundGamePacket;
 use azalea_protocol::packets::game::s_accept_teleportation::ServerboundAcceptTeleportation;
 use azalea_protocol::packets::game::s_chunk_batch_received::ServerboundChunkBatchReceived;
 use azalea_protocol::packets::game::s_interact::InteractionHand;
@@ -22,14 +20,13 @@ use azalea_protocol::packets::game::s_set_creative_mode_slot::{
     ServerboundSetCreativeModeSlot, UntrustedItemStack,
 };
 use azalea_protocol::packets::game::s_use_item_on::{BlockHit, ServerboundUseItemOn};
-use azalea_protocol::packets::game::{ClientboundGamePacket, ServerboundGamePacket};
-use azalea_protocol::read::deserialize_packet;
-use azalea_protocol::write::serialize_packet;
-use azalea_registry::holder::default::VANILLA_SYNCHRONIZED_REGISTRIES;
-
+use azalea_protocol::write::compression_encoder;
 use azalea_registry::item::ItemStackData;
 use common::bot::Bot;
-use common::{TestServer, handshake, join_by_hand, login_start, read_frame, test_config};
+use common::{
+    TestServer, decode, handshake, join_by_hand, login_start, put, read_login, read_packet,
+    test_config,
+};
 use sw_minecraft::config::ServerConfig;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
@@ -78,6 +75,27 @@ async fn garbage_and_oversized_frames_end_only_their_own_connection() {
     server.stop().await;
 }
 
+/// 2 MB of zeros, in a frame that is short enough.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_compression_bomb_ends_only_its_own_connection() {
+    let server = TestServer::start(test_config()).await;
+    let mut bomb = compression_encoder(&vec![0; 2_000_000], 256).unwrap();
+    let length = bomb.len();
+    assert!((128..1 << 14).contains(&length), "{length} takes two bytes");
+    bomb.splice(..0, [length as u8 | 0x80, (length >> 7) as u8]);
+
+    let mut stream = join_by_hand(&server, "Bomber").await;
+    stream.write_all(&bomb).await.unwrap();
+    let mut rest = Vec::new();
+    let read = timeout(Duration::from_secs(5), stream.read_to_end(&mut rest)).await;
+    assert!(read.is_ok(), "the server should hang up");
+    // It waits a moment for the client to hang up too.
+    drop(stream);
+    sleep(Duration::from_millis(200)).await;
+    assert!(server.status().await.contains(r#""online":0"#));
+    server.stop().await;
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn clients_may_leave_at_any_point() {
     let server = TestServer::start(test_config()).await;
@@ -103,7 +121,7 @@ async fn stalled_logins_are_cut_off_and_free_their_slot() {
     let mut halfway = TcpStream::connect(server.address).await.unwrap();
     let login = [handshake(2), login_start("Staller")].concat();
     halfway.write_all(&login).await.unwrap();
-    assert_eq!(read_frame(&mut halfway).await[0], 2, "login finished");
+    read_login(&mut halfway).await;
 
     // Both slots are taken, so a third client is turned away at once.
     let mut third = TcpStream::connect(server.address).await.unwrap();
@@ -117,16 +135,6 @@ async fn stalled_logins_are_cut_off_and_free_their_slot() {
     }
     assert!(server.status().await.contains(r#""online":0"#));
     server.stop().await;
-}
-
-fn context() -> Ctx<'static> {
-    Ctx::from(&*VANILLA_SYNCHRONIZED_REGISTRIES)
-}
-
-fn put(out: &mut Vec<u8>, packet: impl Packet<ServerboundGamePacket>) {
-    let body = serialize_packet(context(), &packet.into_variant()).unwrap();
-    out.push(body.len() as u8);
-    out.extend(body);
 }
 
 /// The client claims to run far away, each step small enough, and only then says that it is ready for
@@ -143,9 +151,9 @@ async fn claiming_to_be_far_away_gives_chunks_around_the_real_place_only() {
     };
     let play = async {
         while corrections < 2 || !in_view(at).all(|chunk| loaded.contains(&chunk)) {
-            let frame = read_frame(&mut stream).await;
+            let frame = read_packet(&mut stream).await;
             let mut answer = Vec::new();
-            match deserialize_packet(context(), &mut Cursor::new(&frame[..])).unwrap() {
+            match decode(&frame) {
                 ClientboundGamePacket::PlayerPosition(packet) => {
                     corrections += 1;
                     at = packet.change.pos;

@@ -2,9 +2,6 @@
 //!
 //! `sw_verified::tick` splits and merges the world and proves that the order of the islands does
 //! not matter. Rayon and the code in this file are not proved.
-//!
-//! Entities live inside their chunk, as `sw_world::Chunk` stores them, so they move with it and
-//! need no split of their own.
 
 use std::any::Any;
 use std::mem;

@@ -1,4 +1,4 @@
-//! Islands: groups of active chunks that can be ticked in parallel (DESIGN section 6).
+//! Islands: groups of active chunks that can be ticked in parallel.
 
 mod builder;
 #[cfg(feature = "lint-probe")]

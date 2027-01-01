@@ -11,8 +11,10 @@ use azalea_protocol::packets::config::c_update_enabled_features::ClientboundUpda
 use azalea_protocol::packets::config::{ClientboundConfigPacket, ServerboundConfigPacket};
 use azalea_protocol::packets::handshake::ServerboundHandshakePacket;
 use azalea_protocol::packets::login::ServerboundLoginPacket;
+use azalea_protocol::packets::login::c_apply_options::ConnectionOpts;
 use azalea_protocol::packets::login::c_login_disconnect::ClientboundLoginDisconnect;
 use azalea_protocol::packets::login::c_login_finished::ClientboundLoginFinished;
+use azalea_protocol::packets::login::c_setup_compression::ClientboundSetupCompression;
 use azalea_protocol::packets::status::ServerboundStatusPacket;
 use azalea_protocol::packets::status::c_pong_response::ClientboundPongResponse;
 use azalea_protocol::packets::status::c_status_response::{
@@ -21,6 +23,7 @@ use azalea_protocol::packets::status::c_status_response::{
 use azalea_protocol::packets::{ClientIntention, PROTOCOL_VERSION, ProtocolPacket, VERSION_NAME};
 use uuid::Uuid;
 
+use super::compression;
 use super::connection::{Connection, ConnectionError, message};
 use super::registries::{RegistryPackets, vanilla_pack};
 use crate::world::Profile;
@@ -129,15 +132,24 @@ async fn login(connection: &mut Connection) -> Result<Profile, ConnectionError> 
         uuid: generate_uuid(&hello.name),
         name: hello.name,
     };
+    connection.queue(ClientboundSetupCompression {
+        compression_threshold: compression::THRESHOLD as i32,
+    })?;
     connection.queue(ClientboundLoginFinished {
         game_profile: GameProfile::new(profile.uuid, profile.name.clone()),
         session_id: Uuid::new_v4(),
-        // Neither encryption nor compression.
-        options: Default::default(),
+        // Both sides do this right after the client's answer.
+        options: ConnectionOpts {
+            encryption: false,
+            compression: true,
+        },
     })?;
     connection.flush().await?;
     match connection.read().await? {
-        ServerboundLoginPacket::LoginAcknowledged(_) => Ok(profile),
+        ServerboundLoginPacket::LoginAcknowledged(_) => {
+            connection.start_compression();
+            Ok(profile)
+        }
         other => Err(ConnectionError::Unexpected(other.name())),
     }
 }
@@ -180,7 +192,7 @@ async fn configure(
                 }
                 sent_registries = true;
                 for packet in registries.iter() {
-                    connection.queue_encoded(packet);
+                    connection.queue_encoded(packet)?;
                 }
                 connection.queue(ClientboundFinishConfiguration)?;
                 connection.flush().await?;
