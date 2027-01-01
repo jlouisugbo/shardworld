@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
+# Runs the checks of .github/workflows/ci.yml. --quick skips the release tests.
 set -euo pipefail
 
-ROOT="$(cd "$(dirname "$0")/.." && pwd)"
-cd "$ROOT"
+cd "$(dirname "$0")/.."
 
 QUICK=0
 if [[ "${1:-}" == "--quick" ]]; then
@@ -35,14 +35,18 @@ fi
 
 echo "==> deny"
 if command -v cargo-deny >/dev/null 2>&1; then
-    if cargo deny check advisories licenses bans sources 2>/dev/null; then
-        :
-    else
-        echo "    advisories check failed (network?); falling back to licenses bans sources"
-        cargo deny check licenses bans sources
-    fi
+    cargo deny check
 else
     echo "    cargo-deny not installed; skipping"
 fi
+
+# rustup reads the toolchain from the directory it is started in.
+echo "==> minecraft"
+(
+    cd minecraft
+    cargo fmt --check
+    cargo clippy --all-targets -- -D warnings
+    cargo test
+)
 
 echo "==> CI OK"
