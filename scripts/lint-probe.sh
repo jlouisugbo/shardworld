@@ -4,7 +4,7 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT"
 
-CRATES=(sw-world sw-rules sw-islands sw-shard)
+CRATES=(sw-world sw-islands sw-shard)
 
 for crate in "${CRATES[@]}"; do
     set +e

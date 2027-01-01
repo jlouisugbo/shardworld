@@ -2951,7 +2951,6 @@ version = "0.1.0"
 dependencies = [
  "rayon",
  "sw-core",
- "sw-rules",
  "sw-verified",
  "sw-world",
  "thiserror",
@@ -2985,14 +2984,6 @@ dependencies = [
  "tracing",
  "tracing-subscriber",
  "uuid",
-]
-
-[[package]]
-name = "sw-rules"
-version = "0.1.0"
-dependencies = [
- "sw-core",
- "sw-world",
 ]
 
 [[package]]

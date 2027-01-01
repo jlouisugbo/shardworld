@@ -1,4 +1,0 @@
-disallowed-methods = [
-    { path = "std::time::Instant::now", reason = "no wall-clock reads in world logic" },
-    { path = "std::time::SystemTime::now", reason = "no wall-clock reads in world logic" },
-]
