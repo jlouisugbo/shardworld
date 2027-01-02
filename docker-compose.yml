@@ -1,0 +1,26 @@
+services:
+  postgres:
+    image: postgres:16
+    environment:
+      POSTGRES_USER: sw
+      POSTGRES_PASSWORD: sw
+      POSTGRES_DB: shardworld
+    ports:
+      - "5432:5432"
+  toxiproxy:
+    image: ghcr.io/shopify/toxiproxy:2.9.0
+    ports:
+      - "8474:8474"
+      - "8000-8999:8000-8999"
+  coord:
+    build: .
+    command: ["sw", "coord", "--ports", "config/ports.compose.toml"]
+    depends_on: [postgres, toxiproxy]
+  shard0:
+    build: .
+    command: ["sw", "shard", "--id", "0", "--ports", "config/ports.compose.toml"]
+    depends_on: [coord]
+  gateway0:
+    build: .
+    command: ["sw", "gateway", "--id", "0", "--ports", "config/ports.compose.toml"]
+    depends_on: [coord]

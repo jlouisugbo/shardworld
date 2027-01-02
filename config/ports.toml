@@ -1,0 +1,24 @@
+[hosts]
+coordinator = "127.0.0.1"
+shard = "127.0.0.1"
+gateway = "127.0.0.1"
+
+[gateway]
+client_base = 25565
+metrics_base = 9000
+
+[shard]
+gateway_link_base = 7100
+neighbor_link_base = 7200
+metrics_base = 9100
+
+[coordinator]
+control = 7300
+metrics = 9300
+
+[toxiproxy]
+api = 8474
+proxy_base = 8000
+
+[postgres]
+port = 5432

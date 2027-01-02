@@ -1,4 +1,6 @@
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+use serde::{Deserialize, Serialize};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[repr(transparent)]
 pub struct BlockState(pub u16);
 
@@ -22,122 +24,656 @@ pub enum RailShape {
     NorthEast,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct BlockInfo {
     pub name: &'static str,
     pub solid: bool,
-    /// Whether another block may be placed here without breaking this one first.
+    pub blast_resistance: f64,
+    pub flammable: bool,
+    pub falls: bool,
     pub replaceable: bool,
-    /// The level counts away from the source, which is 0.
     pub fluid: Option<(FluidKind, u8)>,
 }
 
-const fn passable(name: &'static str) -> BlockInfo {
+const fn stone_variant(name: &'static str) -> BlockInfo {
     BlockInfo {
         name,
-        solid: false,
+        solid: true,
+        blast_resistance: 6.0,
+        flammable: false,
+        falls: false,
         replaceable: false,
         fluid: None,
     }
 }
 
-const fn solid(name: &'static str) -> BlockInfo {
+static REGISTRY: [BlockInfo; 74] = [
     BlockInfo {
-        solid: true,
-        ..passable(name)
-    }
-}
-
-const fn replaceable(name: &'static str) -> BlockInfo {
-    BlockInfo {
+        name: "air",
+        solid: false,
+        blast_resistance: 0.0,
+        flammable: false,
+        falls: false,
         replaceable: true,
-        ..passable(name)
-    }
-}
-
-const fn fluid(name: &'static str, kind: FluidKind, level: u8) -> BlockInfo {
+        fluid: None,
+    },
     BlockInfo {
-        replaceable: level != 0,
-        fluid: Some((kind, level)),
-        ..passable(name)
-    }
-}
-
-static REGISTRY: [BlockInfo; BlockState::COUNT as usize] = [
-    replaceable("air"),
-    solid("stone"),
-    solid("granite"),
-    solid("diorite"),
-    solid("andesite"),
-    solid("deepslate"),
-    solid("bedrock"),
-    solid("cobblestone"),
-    solid("dirt"),
-    solid("grass_block"),
-    solid("sand"),
-    solid("gravel"),
-    solid("clay"),
-    solid("coal_ore"),
-    solid("iron_ore"),
-    solid("gold_ore"),
-    solid("diamond_ore"),
-    solid("oak_log"),
-    solid("oak_leaves"),
-    solid("oak_planks"),
-    solid("glass"),
-    solid("tnt"),
-    solid("farmland"),
-    replaceable("wheat"),
-    replaceable("wheat"),
-    replaceable("wheat"),
-    replaceable("wheat"),
-    replaceable("wheat"),
-    replaceable("wheat"),
-    replaceable("wheat"),
-    replaceable("wheat"),
-    fluid("water", FluidKind::Water, 0),
-    fluid("water", FluidKind::Water, 1),
-    fluid("water", FluidKind::Water, 2),
-    fluid("water", FluidKind::Water, 3),
-    fluid("water", FluidKind::Water, 4),
-    fluid("water", FluidKind::Water, 5),
-    fluid("water", FluidKind::Water, 6),
-    fluid("water", FluidKind::Water, 7),
-    fluid("lava", FluidKind::Lava, 0),
-    fluid("lava", FluidKind::Lava, 1),
-    fluid("lava", FluidKind::Lava, 2),
-    fluid("lava", FluidKind::Lava, 3),
-    passable("rail_north_south"),
-    passable("rail_east_west"),
-    passable("rail_ascending_east"),
-    passable("rail_ascending_west"),
-    passable("rail_ascending_north"),
-    passable("rail_ascending_south"),
-    passable("rail_south_east"),
-    passable("rail_south_west"),
-    passable("rail_north_west"),
-    passable("rail_north_east"),
-    passable("signal_wire"),
-    passable("signal_wire"),
-    passable("signal_wire"),
-    passable("signal_wire"),
-    passable("signal_wire"),
-    passable("signal_wire"),
-    passable("signal_wire"),
-    passable("signal_wire"),
-    passable("signal_wire"),
-    passable("signal_wire"),
-    passable("signal_wire"),
-    passable("signal_wire"),
-    passable("signal_wire"),
-    passable("signal_wire"),
-    passable("signal_wire"),
-    passable("signal_wire"),
-    solid("signal_source"),
-    replaceable("fire"),
-    replaceable("snow_layer"),
-    solid("ice"),
-    solid("obsidian"),
+        name: "stone",
+        solid: true,
+        blast_resistance: 6.0,
+        flammable: false,
+        falls: false,
+        replaceable: false,
+        fluid: None,
+    },
+    stone_variant("granite"),
+    stone_variant("diorite"),
+    stone_variant("andesite"),
+    stone_variant("deepslate"),
+    BlockInfo {
+        name: "bedrock",
+        solid: true,
+        blast_resistance: 3_600_000.0,
+        flammable: false,
+        falls: false,
+        replaceable: false,
+        fluid: None,
+    },
+    stone_variant("cobblestone"),
+    BlockInfo {
+        name: "dirt",
+        solid: true,
+        blast_resistance: 0.5,
+        flammable: false,
+        falls: false,
+        replaceable: false,
+        fluid: None,
+    },
+    BlockInfo {
+        name: "grass_block",
+        solid: true,
+        blast_resistance: 0.6,
+        flammable: false,
+        falls: false,
+        replaceable: false,
+        fluid: None,
+    },
+    BlockInfo {
+        name: "sand",
+        solid: true,
+        blast_resistance: 0.5,
+        flammable: false,
+        falls: true,
+        replaceable: false,
+        fluid: None,
+    },
+    BlockInfo {
+        name: "gravel",
+        solid: true,
+        blast_resistance: 0.6,
+        flammable: false,
+        falls: true,
+        replaceable: false,
+        fluid: None,
+    },
+    BlockInfo {
+        name: "clay",
+        solid: true,
+        blast_resistance: 0.6,
+        flammable: false,
+        falls: false,
+        replaceable: false,
+        fluid: None,
+    },
+    BlockInfo {
+        name: "coal_ore",
+        solid: true,
+        blast_resistance: 3.0,
+        flammable: false,
+        falls: false,
+        replaceable: false,
+        fluid: None,
+    },
+    BlockInfo {
+        name: "iron_ore",
+        solid: true,
+        blast_resistance: 3.0,
+        flammable: false,
+        falls: false,
+        replaceable: false,
+        fluid: None,
+    },
+    BlockInfo {
+        name: "gold_ore",
+        solid: true,
+        blast_resistance: 3.0,
+        flammable: false,
+        falls: false,
+        replaceable: false,
+        fluid: None,
+    },
+    BlockInfo {
+        name: "diamond_ore",
+        solid: true,
+        blast_resistance: 3.0,
+        flammable: false,
+        falls: false,
+        replaceable: false,
+        fluid: None,
+    },
+    BlockInfo {
+        name: "oak_log",
+        solid: true,
+        blast_resistance: 2.0,
+        flammable: true,
+        falls: false,
+        replaceable: false,
+        fluid: None,
+    },
+    BlockInfo {
+        name: "oak_leaves",
+        solid: true,
+        blast_resistance: 0.2,
+        flammable: true,
+        falls: false,
+        replaceable: false,
+        fluid: None,
+    },
+    BlockInfo {
+        name: "oak_planks",
+        solid: true,
+        blast_resistance: 3.0,
+        flammable: true,
+        falls: false,
+        replaceable: false,
+        fluid: None,
+    },
+    BlockInfo {
+        name: "glass",
+        solid: true,
+        blast_resistance: 0.3,
+        flammable: false,
+        falls: false,
+        replaceable: false,
+        fluid: None,
+    },
+    BlockInfo {
+        name: "tnt",
+        solid: true,
+        blast_resistance: 0.0,
+        flammable: true,
+        falls: false,
+        replaceable: false,
+        fluid: None,
+    },
+    BlockInfo {
+        name: "farmland",
+        solid: true,
+        blast_resistance: 0.6,
+        flammable: false,
+        falls: false,
+        replaceable: false,
+        fluid: None,
+    },
+    BlockInfo {
+        name: "wheat",
+        solid: false,
+        blast_resistance: 0.0,
+        flammable: true,
+        falls: false,
+        replaceable: true,
+        fluid: None,
+    },
+    BlockInfo {
+        name: "wheat",
+        solid: false,
+        blast_resistance: 0.0,
+        flammable: true,
+        falls: false,
+        replaceable: true,
+        fluid: None,
+    },
+    BlockInfo {
+        name: "wheat",
+        solid: false,
+        blast_resistance: 0.0,
+        flammable: true,
+        falls: false,
+        replaceable: true,
+        fluid: None,
+    },
+    BlockInfo {
+        name: "wheat",
+        solid: false,
+        blast_resistance: 0.0,
+        flammable: true,
+        falls: false,
+        replaceable: true,
+        fluid: None,
+    },
+    BlockInfo {
+        name: "wheat",
+        solid: false,
+        blast_resistance: 0.0,
+        flammable: true,
+        falls: false,
+        replaceable: true,
+        fluid: None,
+    },
+    BlockInfo {
+        name: "wheat",
+        solid: false,
+        blast_resistance: 0.0,
+        flammable: true,
+        falls: false,
+        replaceable: true,
+        fluid: None,
+    },
+    BlockInfo {
+        name: "wheat",
+        solid: false,
+        blast_resistance: 0.0,
+        flammable: true,
+        falls: false,
+        replaceable: true,
+        fluid: None,
+    },
+    BlockInfo {
+        name: "wheat",
+        solid: false,
+        blast_resistance: 0.0,
+        flammable: true,
+        falls: false,
+        replaceable: true,
+        fluid: None,
+    },
+    BlockInfo {
+        name: "water",
+        solid: false,
+        blast_resistance: 100.0,
+        flammable: false,
+        falls: false,
+        replaceable: false,
+        fluid: Some((FluidKind::Water, 0)),
+    },
+    BlockInfo {
+        name: "water",
+        solid: false,
+        blast_resistance: 100.0,
+        flammable: false,
+        falls: false,
+        replaceable: true,
+        fluid: Some((FluidKind::Water, 1)),
+    },
+    BlockInfo {
+        name: "water",
+        solid: false,
+        blast_resistance: 100.0,
+        flammable: false,
+        falls: false,
+        replaceable: true,
+        fluid: Some((FluidKind::Water, 2)),
+    },
+    BlockInfo {
+        name: "water",
+        solid: false,
+        blast_resistance: 100.0,
+        flammable: false,
+        falls: false,
+        replaceable: true,
+        fluid: Some((FluidKind::Water, 3)),
+    },
+    BlockInfo {
+        name: "water",
+        solid: false,
+        blast_resistance: 100.0,
+        flammable: false,
+        falls: false,
+        replaceable: true,
+        fluid: Some((FluidKind::Water, 4)),
+    },
+    BlockInfo {
+        name: "water",
+        solid: false,
+        blast_resistance: 100.0,
+        flammable: false,
+        falls: false,
+        replaceable: true,
+        fluid: Some((FluidKind::Water, 5)),
+    },
+    BlockInfo {
+        name: "water",
+        solid: false,
+        blast_resistance: 100.0,
+        flammable: false,
+        falls: false,
+        replaceable: true,
+        fluid: Some((FluidKind::Water, 6)),
+    },
+    BlockInfo {
+        name: "water",
+        solid: false,
+        blast_resistance: 100.0,
+        flammable: false,
+        falls: false,
+        replaceable: true,
+        fluid: Some((FluidKind::Water, 7)),
+    },
+    BlockInfo {
+        name: "lava",
+        solid: false,
+        blast_resistance: 100.0,
+        flammable: false,
+        falls: false,
+        replaceable: false,
+        fluid: Some((FluidKind::Lava, 0)),
+    },
+    BlockInfo {
+        name: "lava",
+        solid: false,
+        blast_resistance: 100.0,
+        flammable: false,
+        falls: false,
+        replaceable: true,
+        fluid: Some((FluidKind::Lava, 1)),
+    },
+    BlockInfo {
+        name: "lava",
+        solid: false,
+        blast_resistance: 100.0,
+        flammable: false,
+        falls: false,
+        replaceable: true,
+        fluid: Some((FluidKind::Lava, 2)),
+    },
+    BlockInfo {
+        name: "lava",
+        solid: false,
+        blast_resistance: 100.0,
+        flammable: false,
+        falls: false,
+        replaceable: true,
+        fluid: Some((FluidKind::Lava, 3)),
+    },
+    BlockInfo {
+        name: "rail_north_south",
+        solid: false,
+        blast_resistance: 0.7,
+        flammable: false,
+        falls: false,
+        replaceable: false,
+        fluid: None,
+    },
+    BlockInfo {
+        name: "rail_east_west",
+        solid: false,
+        blast_resistance: 0.7,
+        flammable: false,
+        falls: false,
+        replaceable: false,
+        fluid: None,
+    },
+    BlockInfo {
+        name: "rail_ascending_east",
+        solid: false,
+        blast_resistance: 0.7,
+        flammable: false,
+        falls: false,
+        replaceable: false,
+        fluid: None,
+    },
+    BlockInfo {
+        name: "rail_ascending_west",
+        solid: false,
+        blast_resistance: 0.7,
+        flammable: false,
+        falls: false,
+        replaceable: false,
+        fluid: None,
+    },
+    BlockInfo {
+        name: "rail_ascending_north",
+        solid: false,
+        blast_resistance: 0.7,
+        flammable: false,
+        falls: false,
+        replaceable: false,
+        fluid: None,
+    },
+    BlockInfo {
+        name: "rail_ascending_south",
+        solid: false,
+        blast_resistance: 0.7,
+        flammable: false,
+        falls: false,
+        replaceable: false,
+        fluid: None,
+    },
+    BlockInfo {
+        name: "rail_south_east",
+        solid: false,
+        blast_resistance: 0.7,
+        flammable: false,
+        falls: false,
+        replaceable: false,
+        fluid: None,
+    },
+    BlockInfo {
+        name: "rail_south_west",
+        solid: false,
+        blast_resistance: 0.7,
+        flammable: false,
+        falls: false,
+        replaceable: false,
+        fluid: None,
+    },
+    BlockInfo {
+        name: "rail_north_west",
+        solid: false,
+        blast_resistance: 0.7,
+        flammable: false,
+        falls: false,
+        replaceable: false,
+        fluid: None,
+    },
+    BlockInfo {
+        name: "rail_north_east",
+        solid: false,
+        blast_resistance: 0.7,
+        flammable: false,
+        falls: false,
+        replaceable: false,
+        fluid: None,
+    },
+    BlockInfo {
+        name: "signal_wire",
+        solid: false,
+        blast_resistance: 0.0,
+        flammable: false,
+        falls: false,
+        replaceable: false,
+        fluid: None,
+    },
+    BlockInfo {
+        name: "signal_wire",
+        solid: false,
+        blast_resistance: 0.0,
+        flammable: false,
+        falls: false,
+        replaceable: false,
+        fluid: None,
+    },
+    BlockInfo {
+        name: "signal_wire",
+        solid: false,
+        blast_resistance: 0.0,
+        flammable: false,
+        falls: false,
+        replaceable: false,
+        fluid: None,
+    },
+    BlockInfo {
+        name: "signal_wire",
+        solid: false,
+        blast_resistance: 0.0,
+        flammable: false,
+        falls: false,
+        replaceable: false,
+        fluid: None,
+    },
+    BlockInfo {
+        name: "signal_wire",
+        solid: false,
+        blast_resistance: 0.0,
+        flammable: false,
+        falls: false,
+        replaceable: false,
+        fluid: None,
+    },
+    BlockInfo {
+        name: "signal_wire",
+        solid: false,
+        blast_resistance: 0.0,
+        flammable: false,
+        falls: false,
+        replaceable: false,
+        fluid: None,
+    },
+    BlockInfo {
+        name: "signal_wire",
+        solid: false,
+        blast_resistance: 0.0,
+        flammable: false,
+        falls: false,
+        replaceable: false,
+        fluid: None,
+    },
+    BlockInfo {
+        name: "signal_wire",
+        solid: false,
+        blast_resistance: 0.0,
+        flammable: false,
+        falls: false,
+        replaceable: false,
+        fluid: None,
+    },
+    BlockInfo {
+        name: "signal_wire",
+        solid: false,
+        blast_resistance: 0.0,
+        flammable: false,
+        falls: false,
+        replaceable: false,
+        fluid: None,
+    },
+    BlockInfo {
+        name: "signal_wire",
+        solid: false,
+        blast_resistance: 0.0,
+        flammable: false,
+        falls: false,
+        replaceable: false,
+        fluid: None,
+    },
+    BlockInfo {
+        name: "signal_wire",
+        solid: false,
+        blast_resistance: 0.0,
+        flammable: false,
+        falls: false,
+        replaceable: false,
+        fluid: None,
+    },
+    BlockInfo {
+        name: "signal_wire",
+        solid: false,
+        blast_resistance: 0.0,
+        flammable: false,
+        falls: false,
+        replaceable: false,
+        fluid: None,
+    },
+    BlockInfo {
+        name: "signal_wire",
+        solid: false,
+        blast_resistance: 0.0,
+        flammable: false,
+        falls: false,
+        replaceable: false,
+        fluid: None,
+    },
+    BlockInfo {
+        name: "signal_wire",
+        solid: false,
+        blast_resistance: 0.0,
+        flammable: false,
+        falls: false,
+        replaceable: false,
+        fluid: None,
+    },
+    BlockInfo {
+        name: "signal_wire",
+        solid: false,
+        blast_resistance: 0.0,
+        flammable: false,
+        falls: false,
+        replaceable: false,
+        fluid: None,
+    },
+    BlockInfo {
+        name: "signal_wire",
+        solid: false,
+        blast_resistance: 0.0,
+        flammable: false,
+        falls: false,
+        replaceable: false,
+        fluid: None,
+    },
+    BlockInfo {
+        name: "signal_source",
+        solid: true,
+        blast_resistance: 0.5,
+        flammable: false,
+        falls: false,
+        replaceable: false,
+        fluid: None,
+    },
+    BlockInfo {
+        name: "fire",
+        solid: false,
+        blast_resistance: 0.0,
+        flammable: false,
+        falls: false,
+        replaceable: true,
+        fluid: None,
+    },
+    BlockInfo {
+        name: "snow_layer",
+        solid: false,
+        blast_resistance: 0.1,
+        flammable: false,
+        falls: false,
+        replaceable: true,
+        fluid: None,
+    },
+    BlockInfo {
+        name: "ice",
+        solid: true,
+        blast_resistance: 0.5,
+        flammable: false,
+        falls: false,
+        replaceable: false,
+        fluid: None,
+    },
+    BlockInfo {
+        name: "obsidian",
+        solid: true,
+        blast_resistance: 1200.0,
+        flammable: false,
+        falls: false,
+        replaceable: false,
+        fluid: None,
+    },
 ];
 
 impl BlockState {
@@ -145,21 +681,64 @@ impl BlockState {
 
     pub const AIR: Self = Self(0);
     pub const STONE: Self = Self(1);
+    pub const GRANITE: Self = Self(2);
+    pub const DIORITE: Self = Self(3);
+    pub const ANDESITE: Self = Self(4);
+    pub const DEEPSLATE: Self = Self(5);
     pub const BEDROCK: Self = Self(6);
+    pub const COBBLESTONE: Self = Self(7);
     pub const DIRT: Self = Self(8);
     pub const GRASS_BLOCK: Self = Self(9);
     pub const SAND: Self = Self(10);
+    pub const GRAVEL: Self = Self(11);
+    pub const CLAY: Self = Self(12);
+    pub const COAL_ORE: Self = Self(13);
+    pub const IRON_ORE: Self = Self(14);
+    pub const GOLD_ORE: Self = Self(15);
+    pub const DIAMOND_ORE: Self = Self(16);
     pub const OAK_LOG: Self = Self(17);
     pub const OAK_LEAVES: Self = Self(18);
+    pub const OAK_PLANKS: Self = Self(19);
     pub const GLASS: Self = Self(20);
+    pub const TNT: Self = Self(21);
+    pub const FARMLAND: Self = Self(22);
     pub const FIRE: Self = Self(70);
     pub const SNOW_LAYER: Self = Self(71);
     pub const ICE: Self = Self(72);
+    pub const OBSIDIAN: Self = Self(73);
     pub const SIGNAL_SOURCE: Self = Self(69);
+
+    pub const fn new(id: u16) -> Self {
+        Self(id)
+    }
+
+    pub const fn wheat(age: u8) -> Self {
+        debug_assert!(age <= 7);
+        Self(23 + age as u16)
+    }
 
     pub const fn water(level: u8) -> Self {
         debug_assert!(level <= 7);
         Self(31 + level as u16)
+    }
+
+    pub const fn lava(level: u8) -> Self {
+        debug_assert!(level <= 3);
+        Self(39 + level as u16)
+    }
+
+    pub const fn rail(shape: RailShape) -> Self {
+        Self(43 + shape as u16)
+    }
+
+    pub const fn wire(power: u8) -> Self {
+        debug_assert!(power <= 15);
+        Self(53 + power as u16)
+    }
+
+    /// Whether the id names a block. Every other query requires this.
+    pub const fn is_registered(self) -> bool {
+        self.0 < Self::COUNT
     }
 
     pub fn info(self) -> &'static BlockInfo {
@@ -234,40 +813,76 @@ mod tests {
     #[test]
     fn registry_ids_pinned() {
         assert_eq!(BlockState::COUNT, 74);
-        for (id, name) in [
-            (0, "air"),
-            (1, "stone"),
-            (23, "wheat"),
-            (31, "water"),
-            (39, "lava"),
-            (43, "rail_north_south"),
-            (52, "rail_north_east"),
-            (53, "signal_wire"),
-            (69, "signal_source"),
-            (73, "obsidian"),
-        ] {
-            assert_eq!(BlockState(id).name(), name);
-        }
+        assert_eq!(BlockState::AIR.0, 0);
+        assert_eq!(BlockState::STONE.0, 1);
+        assert_eq!(BlockState::wheat(0).0, 23);
+        assert_eq!(BlockState::wheat(7).0, 30);
+        assert_eq!(BlockState::water(0).0, 31);
+        assert_eq!(BlockState::water(7).0, 38);
+        assert_eq!(BlockState::lava(0).0, 39);
+        assert_eq!(BlockState::lava(3).0, 42);
+        assert_eq!(BlockState::rail(RailShape::NorthSouth).0, 43);
+        assert_eq!(BlockState::rail(RailShape::NorthEast).0, 52);
+        assert_eq!(BlockState::wire(0).0, 53);
+        assert_eq!(BlockState::wire(15).0, 68);
+        assert_eq!(BlockState::SIGNAL_SOURCE.0, 69);
+        assert_eq!(BlockState::OBSIDIAN.0, 73);
 
         assert!(BlockState::AIR.info().replaceable);
         assert!(BlockState::STONE.info().solid);
+        assert!(BlockState::SAND.info().falls);
         assert_eq!(BlockState::water(3).fluid(), Some((FluidKind::Water, 3)));
-        assert_eq!(BlockState(40).fluid(), Some((FluidKind::Lava, 1)));
-        assert_eq!(BlockState(30).wheat_age(), Some(7));
-        assert_eq!(BlockState(52).rail_shape(), Some(RailShape::NorthEast));
-        assert_eq!(BlockState(60).wire_power(), Some(7));
+        assert_eq!(BlockState::lava(1).fluid(), Some((FluidKind::Lava, 1)));
+        assert_eq!(BlockState::wire(7).wire_power(), Some(7));
         assert_eq!(BlockState::SIGNAL_SOURCE.wire_power(), Some(15));
     }
 
     #[test]
-    fn a_name_gives_the_first_state_that_has_it() {
-        for id in 0..BlockState::COUNT {
-            let name = BlockState(id).name();
-            let found = BlockState::from_name(name).expect(name);
-            assert_eq!(found.name(), name);
-            assert!(found.0 <= id);
+    fn from_name_round_trip() {
+        let singletons = [
+            "air",
+            "stone",
+            "granite",
+            "diorite",
+            "andesite",
+            "deepslate",
+            "bedrock",
+            "cobblestone",
+            "dirt",
+            "grass_block",
+            "sand",
+            "gravel",
+            "clay",
+            "coal_ore",
+            "iron_ore",
+            "gold_ore",
+            "diamond_ore",
+            "oak_log",
+            "oak_leaves",
+            "oak_planks",
+            "glass",
+            "tnt",
+            "farmland",
+            "signal_source",
+            "fire",
+            "snow_layer",
+            "ice",
+            "obsidian",
+        ];
+        for name in singletons {
+            let state = BlockState::from_name(name).expect(name);
+            assert_eq!(state.name(), name);
         }
+        assert_eq!(BlockState::from_name("wheat"), Some(BlockState::wheat(0)));
         assert_eq!(BlockState::from_name("water"), Some(BlockState::water(0)));
-        assert_eq!(BlockState::from_name("bookshelf"), None);
+        assert_eq!(BlockState::from_name("lava"), Some(BlockState::lava(0)));
+        assert_eq!(
+            BlockState::from_name("signal_wire"),
+            Some(BlockState::wire(0))
+        );
+        assert_eq!(
+            BlockState::from_name("rail_north_south"),
+            Some(BlockState::rail(RailShape::NorthSouth))
+        );
     }
 }

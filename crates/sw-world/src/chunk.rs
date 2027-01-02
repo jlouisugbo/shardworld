@@ -1,28 +1,79 @@
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
-use sw_core::{BlockPos, ChunkPos, LocalBlockPos, ValidatedConfig};
+use serde::{Deserialize, Serialize};
+use sw_core::{BlockPos, ChunkPos, EntityId, LocalBlockPos, Tick, ValidatedConfig};
 
 use crate::block::BlockState;
+use crate::entity::Entity;
+use crate::grid::SpatialGrid;
 use crate::section::Section;
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Default, Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DirtyFlags {
+    pub blocks_this_tick: bool,
+    pub entities_this_tick: bool,
+    pub unsaved: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+pub struct ScheduledUpdate {
+    pub due: Tick,
+    pub pos: BlockPos,
+    pub seq: u64,
+    pub kind: UpdateKind,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+pub enum UpdateKind {
+    Fluid,
+    FallCheck,
+    Signal,
+    NeighborChanged,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BlockEntity {
+    pub kind: u16,
+    pub data: Vec<u8>,
+}
+
+#[derive(Debug, PartialEq)]
 pub struct Chunk {
     pub pos: ChunkPos,
     min_y: i32,
     /// Copied on the next change if someone else holds them too.
     sections: Arc<[Section]>,
     heightmap: Box<[i16; 256]>,
+    pub block_entities: BTreeMap<LocalBlockPos, BlockEntity>,
+    pub scheduled: BTreeSet<ScheduledUpdate>,
+    next_seq: u64,
+    pub entities: BTreeMap<EntityId, Entity>,
+    pub grid: SpatialGrid,
+    pub owner_tag: u32,
+    pub dirty: DirtyFlags,
 }
 
 impl Chunk {
     pub fn new_empty(pos: ChunkPos, cfg: &ValidatedConfig) -> Self {
         let min_y = cfg.world.min_y;
+        let section_count = cfg.derived.sections_per_chunk as usize;
+        let sections = (0..section_count)
+            .map(|_| Section::new_filled(BlockState::AIR))
+            .collect();
+        let heightmap = Box::new([min_y as i16; 256]);
         Self {
             pos,
             min_y,
-            sections: vec![Section::new_filled(BlockState::AIR); cfg.derived.sections_per_chunk]
-                .into(),
-            heightmap: Box::new([min_y as i16; 256]),
+            sections,
+            heightmap,
+            block_entities: BTreeMap::new(),
+            scheduled: BTreeSet::new(),
+            next_seq: 0,
+            entities: BTreeMap::new(),
+            grid: SpatialGrid::new(),
+            owner_tag: u32::MAX,
+            dirty: DirtyFlags::default(),
         }
     }
 
@@ -49,6 +100,9 @@ impl Chunk {
         let local = p.local();
         let sections = Arc::make_mut(&mut self.sections);
         let old = sections[section_idx].set(local.x, y_in_section, local.z, state);
+
+        self.dirty.blocks_this_tick = true;
+        self.dirty.unsaved = true;
         self.update_heightmap(local.x, local.z, p.y, old, state);
         old
     }
@@ -93,6 +147,30 @@ impl Chunk {
         self.heightmap[idx] as i32
     }
 
+    pub fn schedule(&mut self, due: Tick, pos: BlockPos, kind: UpdateKind) {
+        let seq = self.next_seq;
+        self.next_seq += 1;
+        self.scheduled.insert(ScheduledUpdate {
+            due,
+            pos,
+            seq,
+            kind,
+        });
+    }
+
+    pub fn pop_due(&mut self, tick: Tick, out: &mut Vec<ScheduledUpdate>) {
+        let due: Vec<ScheduledUpdate> = self
+            .scheduled
+            .iter()
+            .filter(|u| u.due.0 <= tick.0)
+            .copied()
+            .collect();
+        for update in due {
+            self.scheduled.remove(&update);
+            out.push(update);
+        }
+    }
+
     pub fn sections(&self) -> &[Section] {
         &self.sections
     }
@@ -101,6 +179,96 @@ impl Chunk {
     /// is one, every call returns the same allocation.
     pub fn shared_sections(&self) -> Arc<[Section]> {
         Arc::clone(&self.sections)
+    }
+
+    pub fn min_y(&self) -> i32 {
+        self.min_y
+    }
+
+    pub fn next_seq(&self) -> u64 {
+        self.next_seq
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn from_parts(
+        pos: ChunkPos,
+        min_y: i32,
+        sections: Vec<Section>,
+        heightmap: Box<[i16; 256]>,
+        block_entities: BTreeMap<LocalBlockPos, BlockEntity>,
+        scheduled: BTreeSet<ScheduledUpdate>,
+        next_seq: u64,
+        entities: BTreeMap<EntityId, Entity>,
+        owner_tag: u32,
+    ) -> Self {
+        let mut chunk = Self {
+            pos,
+            min_y,
+            sections: sections.into(),
+            heightmap,
+            block_entities,
+            scheduled,
+            next_seq,
+            entities,
+            grid: SpatialGrid::new(),
+            owner_tag,
+            dirty: DirtyFlags::default(),
+        };
+        for entity in chunk.entities.values() {
+            chunk.grid.insert(chunk.pos, entity.id, entity.pos);
+        }
+        chunk
+    }
+
+    pub fn insert_entity(&mut self, e: Entity) {
+        self.grid.insert(self.pos, e.id, e.pos);
+        self.entities.insert(e.id, e);
+        self.dirty.entities_this_tick = true;
+        self.dirty.unsaved = true;
+    }
+
+    pub fn remove_entity(&mut self, id: EntityId) -> Option<Entity> {
+        if let Some(e) = self.entities.remove(&id) {
+            self.grid.remove(self.pos, id, e.pos);
+            self.dirty.entities_this_tick = true;
+            self.dirty.unsaved = true;
+            Some(e)
+        } else {
+            None
+        }
+    }
+
+    pub fn move_entity_within(&mut self, id: EntityId, new_pos: crate::math::DVec3) {
+        if let Some(e) = self.entities.get_mut(&id) {
+            let old = e.pos;
+            e.pos = new_pos;
+            self.grid.moved(self.pos, id, old, new_pos);
+            self.dirty.entities_this_tick = true;
+        }
+    }
+
+    pub(crate) fn rebuild_heightmap(&mut self) {
+        let max_y = self.min_y + self.sections.len() as i32 * 16;
+        for lx in 0..16u8 {
+            for lz in 0..16u8 {
+                let mut height = self.min_y;
+                for y in (self.min_y..max_y).rev() {
+                    let block = self.get(BlockPos::from_chunk_local(
+                        self.pos,
+                        LocalBlockPos { x: lx, y, z: lz },
+                    ));
+                    if block.info().solid {
+                        height = y + 1;
+                        break;
+                    }
+                }
+                self.heightmap[(lx as usize) * 16 + lz as usize] = height as i16;
+            }
+        }
+    }
+
+    pub fn entity_count(&self) -> usize {
+        self.entities.len()
     }
 }
 
@@ -122,8 +290,6 @@ fn recompute_heightmap(chunk: &Chunk, lx: u8, lz: u8) -> i32 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::collections::BTreeMap;
-
     use proptest::prelude::*;
     use sw_core::Config;
 
@@ -136,6 +302,23 @@ mod tests {
 
     fn chunk_block_pos(chunk: ChunkPos, lx: u8, y: i32, lz: u8) -> BlockPos {
         BlockPos::from_chunk_local(chunk, LocalBlockPos { x: lx, y, z: lz })
+    }
+
+    #[test]
+    fn scheduled_updates_ordered() {
+        let cfg = test_cfg();
+        let mut chunk = Chunk::new_empty(ChunkPos::new(0, 0), &cfg);
+        chunk.schedule(Tick(10), BlockPos::new(0, 64, 0), UpdateKind::Fluid);
+        chunk.schedule(Tick(5), BlockPos::new(1, 64, 0), UpdateKind::Signal);
+        chunk.schedule(Tick(10), BlockPos::new(0, 64, 0), UpdateKind::FallCheck);
+        let mut out = Vec::new();
+        chunk.pop_due(Tick(10), &mut out);
+        assert_eq!(out.len(), 3);
+        assert!(out[0].due <= out[1].due);
+        assert!(out[1].due <= out[2].due);
+        for i in 1..out.len() {
+            assert!(out[i - 1] <= out[i]);
+        }
     }
 
     #[test]
@@ -167,15 +350,15 @@ mod tests {
                 let state = BlockState(id);
                 model.insert((lx, y, lz), state);
                 chunk.set(p, state);
-                prop_assert_eq!(chunk.get(p), state);
-                prop_assert_eq!(chunk.height_at(lx, lz), recompute_heightmap(&chunk, lx, lz));
-            }
-            for ((x, y, z), expected) in &model {
-                prop_assert_eq!(chunk.get(chunk_block_pos(pos, *x, *y, *z)), *expected);
-            }
-            for x in 0..16 {
-                for z in 0..16 {
-                    prop_assert_eq!(chunk.height_at(x, z), recompute_heightmap(&chunk, x, z));
+                for ((mx, my, mz), expected) in &model {
+                    let mp = chunk_block_pos(pos, *mx, *my, *mz);
+                    prop_assert_eq!(chunk.get(mp), *expected);
+                }
+                for lx2 in 0..16u8 {
+                    for lz2 in 0..16u8 {
+                        let expected = recompute_heightmap(&chunk, lx2, lz2);
+                        prop_assert_eq!(chunk.height_at(lx2, lz2), expected);
+                    }
                 }
             }
         }

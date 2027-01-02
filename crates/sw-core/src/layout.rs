@@ -1,11 +1,11 @@
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use sw_verified::layout::{Partition, Pattern};
 use thiserror::Error;
 
 use crate::coords::{ChunkPos, ChunkRect};
 use crate::ids::ShardId;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum LayoutKind {
     Grid,
@@ -26,8 +26,11 @@ pub struct LayoutError {
 }
 
 pub struct Layout {
+    kind: LayoutKind,
     world_chunks: i32,
+    grid: i32,
     pub(crate) partition: Partition,
+    neighbors: Vec<Vec<ShardId>>,
 }
 
 impl Layout {
@@ -57,10 +60,32 @@ impl Layout {
                 brick_offset,
             })?;
 
-        Ok(Self {
+        let mut layout = Self {
+            kind,
             world_chunks,
+            grid: grid_w,
             partition,
-        })
+            neighbors: Vec::new(),
+        };
+        layout.neighbors = layout
+            .shards()
+            .map(|shard| {
+                let rect = layout.rect(shard);
+                layout
+                    .shards()
+                    .filter(|&other| other != shard && rect.touches(layout.rect(other)))
+                    .collect()
+            })
+            .collect();
+        Ok(layout)
+    }
+
+    pub fn kind(&self) -> LayoutKind {
+        self.kind
+    }
+
+    pub fn grid(&self) -> (i32, i32) {
+        (self.grid, self.grid)
     }
 
     pub fn shard_count(&self) -> u32 {
@@ -91,6 +116,12 @@ impl Layout {
             .unwrap_or_else(|| panic!("{shard} is not in this layout"));
         ChunkRect::new(r.x0, r.z0, r.x1, r.z1)
     }
+
+    /// # Panics
+    /// If `shard` is not part of this layout.
+    pub fn neighbors(&self, shard: ShardId) -> &[ShardId] {
+        &self.neighbors[shard.index()]
+    }
 }
 
 #[cfg(test)]
@@ -103,6 +134,15 @@ mod tests {
 
     fn brick_3x3() -> Layout {
         Layout::new(LayoutKind::Brick, 288, 96, 3, 3, 32).unwrap()
+    }
+
+    #[test]
+    fn grid_neighbor_counts() {
+        let layout = grid_3x3();
+        let expected = [3, 5, 3, 5, 8, 5, 3, 5, 3];
+        for (id, &count) in expected.iter().enumerate() {
+            assert_eq!(layout.neighbors(ShardId(id as u8)).len(), count);
+        }
     }
 
     #[test]
@@ -121,6 +161,12 @@ mod tests {
         let layout = brick_3x3();
         assert_eq!(layout.rect(ShardId(3)), ChunkRect::new(0, 96, 32, 192));
         assert_eq!(layout.rect(ShardId(6)), ChunkRect::new(224, 96, 288, 192));
+    }
+
+    #[test]
+    fn brick_interior_odd_row_has_6_neighbors() {
+        let layout = brick_3x3();
+        assert_eq!(layout.neighbors(ShardId(4)).len(), 6);
     }
 
     #[test]
@@ -147,6 +193,17 @@ mod tests {
         ];
         for (kind, world, shard, w, h, offset) in cases {
             assert!(Layout::new(kind, world, shard, w, h, offset).is_err());
+        }
+    }
+
+    #[test]
+    fn neighbor_relation_symmetric() {
+        for layout in [grid_3x3(), brick_3x3()] {
+            for shard in layout.shards() {
+                for &n in layout.neighbors(shard) {
+                    assert!(layout.neighbors(n).contains(&shard));
+                }
+            }
         }
     }
 }

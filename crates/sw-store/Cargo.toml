@@ -1,0 +1,36 @@
+[package]
+name = "sw-store"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[features]
+default = ["redb", "rocksdb"]
+redb = ["dep:redb"]
+rocksdb = ["dep:rocksdb"]
+postgres = ["dep:postgres"]
+
+[dependencies]
+sw-core.workspace = true
+sw-world.workspace = true
+serde.workspace = true
+thiserror.workspace = true
+bincode.workspace = true
+redb = { workspace = true, optional = true }
+rocksdb = { workspace = true, optional = true }
+postgres = { workspace = true, optional = true }
+
+[dev-dependencies]
+proptest.workspace = true
+tempfile.workspace = true
+criterion.workspace = true
+
+[[bench]]
+name = "store"
+harness = false
+required-features = ["redb", "rocksdb"]

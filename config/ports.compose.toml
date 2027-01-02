@@ -1,0 +1,34 @@
+[hosts]
+coordinator = "coord"
+shard = "shard0"
+gateway = "gateway0"
+shard_0 = "shard0"
+shard_1 = "shard1"
+shard_2 = "shard2"
+shard_3 = "shard3"
+shard_4 = "shard4"
+shard_5 = "shard5"
+shard_6 = "shard6"
+shard_7 = "shard7"
+shard_8 = "shard8"
+gateway_0 = "gateway0"
+
+[gateway]
+client_base = 25565
+metrics_base = 9000
+
+[shard]
+gateway_link_base = 7100
+neighbor_link_base = 7200
+metrics_base = 9100
+
+[coordinator]
+control = 7300
+metrics = 9300
+
+[toxiproxy]
+api = 8474
+proxy_base = 8000
+
+[postgres]
+port = 5432

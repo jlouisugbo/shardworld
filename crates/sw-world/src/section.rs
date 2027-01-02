@@ -1,8 +1,25 @@
+use std::mem::size_of;
+
+use serde::{Deserialize, Serialize};
+use thiserror::Error;
+
 use crate::block::BlockState;
 
 const SECTION_VOLUME: usize = 4096;
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Debug, Error, PartialEq, Eq)]
+pub enum SectionError {
+    #[error("invalid palette or data length")]
+    InvalidData,
+    #[error("bits must be 4..=8")]
+    InvalidBits,
+    #[error("unknown block id {0}")]
+    UnknownBlock(u16),
+    #[error("palette lists block id {0} twice")]
+    DuplicateBlock(u16),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Section {
     palette: Vec<BlockState>,
     bits: u8,
@@ -117,6 +134,51 @@ impl Section {
     pub fn data(&self) -> &[u64] {
         &self.data
     }
+
+    pub fn heap_bytes(&self) -> usize {
+        self.palette.len() * size_of::<BlockState>() + self.data.len() * size_of::<u64>()
+    }
+
+    pub fn from_raw(
+        palette: Vec<BlockState>,
+        bits: u8,
+        data: Vec<u64>,
+    ) -> Result<Self, SectionError> {
+        if !(4..=8).contains(&bits) {
+            return Err(SectionError::InvalidBits);
+        }
+        if palette.is_empty() || palette.len() > 1 << bits {
+            return Err(SectionError::InvalidData);
+        }
+        if data.len() != long_count(bits) {
+            return Err(SectionError::InvalidData);
+        }
+        for (i, state) in palette.iter().enumerate() {
+            if !state.is_registered() {
+                return Err(SectionError::UnknownBlock(state.0));
+            }
+            // Duplicates could fill all 256 slots and make a later `set` outgrow 8 bits.
+            if palette[..i].contains(state) {
+                return Err(SectionError::DuplicateBlock(state.0));
+            }
+        }
+        let mut non_air = 0u16;
+        for idx in 0..SECTION_VOLUME {
+            let palette_idx = read_packed(&data, bits, idx);
+            if palette_idx as usize >= palette.len() {
+                return Err(SectionError::InvalidData);
+            }
+            if !palette[palette_idx as usize].is_air() {
+                non_air += 1;
+            }
+        }
+        Ok(Self {
+            palette,
+            bits,
+            data: data.into_boxed_slice(),
+            non_air,
+        })
+    }
 }
 
 #[cfg(test)]
@@ -182,6 +244,25 @@ mod tests {
             };
             assert_eq!(section.get(x as u8, y as u8, 0), BlockState(i as u16));
         }
+    }
+
+    #[test]
+    fn section_memory_logged() {
+        for distinct in [4u16, 16, 74] {
+            let mut section = Section::new_filled(BlockState::AIR);
+            for i in 0..distinct {
+                section.set((i % 16) as u8, ((i / 16) % 16) as u8, 0, BlockState(i));
+            }
+            eprintln!(
+                "distinct={} bits={} heap_bytes={} size_of={}",
+                distinct,
+                section.bits(),
+                section.heap_bytes(),
+                size_of::<Section>()
+            );
+        }
+        let bits4 = Section::new_filled(BlockState::AIR);
+        assert_eq!(std::mem::size_of_val(bits4.data()), 2048);
     }
 
     proptest! {

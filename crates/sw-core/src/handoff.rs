@@ -219,7 +219,7 @@ mod tests {
         }
     }
 
-    /// The same rules written out step by step, on the original floating-point position.
+    /// The rules of P5-T5, step by step, on the original floating-point position.
     fn by_the_spec(layout: &Layout, root: &HandoffRoot, now: Tick) -> HandoffDecision {
         let seams = seams();
         let rect = layout.rect(root.shard);

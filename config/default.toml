@@ -1,9 +1,12 @@
 [world]
 tick_rate_tps = 20
+chunk_size_blocks = 16            # Minecraft format constant (validated == 16)
+section_height_blocks = 16        # Minecraft format constant (validated == 16)
 min_y = -64
 height_blocks = 384
-size_blocks = 4608                # square world, must equal grid * shard size
-region_size_chunks = 32           # shard sizes and brick offsets are multiples of this
+size_blocks = 4608                # square world
+region_size_chunks = 32
+simulation_distance_chunks = 8
 view_distance_chunks = 10
 
 [shard]
@@ -11,11 +14,368 @@ grid_w = 3
 grid_h = 3
 size_chunks = 96
 layout = "grid"                   # grid | brick
+pool = "shared"                   # shared | per_shard
+workers = 0                       # 0 = launcher decides
 
 [limits]
-max_entity_speed = 4.0            # blocks per tick, averaged over a second
+max_entity_speed = 4.0            # V_max blocks/tick
+interaction_radius = 6.0          # r
+max_explosion_radius = 8.0        # E
+block_update_spread = 1
+signal_propagation_blocks = 15
+water_step_ticks = 5
+lava_step_ticks = 30
 
 [seams]
-hysteresis_blocks = 8.0           # how far past a border a player changes shard
-handoff_cooldown_ticks = 100      # how long a player then stays in the new shard
-halo_width_chunks = 2             # unless they get this far away from it
+hysteresis_blocks = 8.0           # H
+halo_width_chunks = 2             # W
+handoff_cooldown_ticks = 100
+forwarding_ttl_ticks = 40
+checkpoint_interval_ticks = 400   # sim default (production 6000)
+max_neighbor_drift_ticks = 1
+heartbeat_interval_ms = 1000
+failure_timeout_ms = 2000
+max_group_size = 32
+
+[content]
+hostile_mob_cap = 70
+passive_mob_cap = 10
+item_lifetime_ticks = 6000
+item_merge_radius = 0.5
+random_ticks_per_section = 3
+player_input_rate_hz = 20
+melee_cooldown_ticks = 10
+
+[islands]
+weight_per_entity = 1
+weight_per_scheduled_update = 1
+weight_per_player = 10
+two_phase_threshold = 256
+checkerboard_threshold_chunks = 64
+
+[run]
+mode = "sharded"                  # sharded | reference | single
+barrier = "neighbor"              # neighbor | global
+handoff = "lockstep"              # lockstep | acked
+run = "multiprocess"              # multiprocess | inprocess
+impair = "toxiproxy"              # toxiproxy | netem | none
+gateways = 1
+seed = 1
+ticks = 0                         # 0 = until stopped
+dataset = "default"               # tiny | default | stress
+record_inputs = ""
+replay_inputs = ""
+profile = ""                      # set by loader
+scenario = ""                     # set by loader
+
+[entity_kinds.player]
+width = 0.6
+height = 1.8
+max_health = 20.0
+[entity_kinds.zombie]
+width = 0.6
+height = 1.95
+max_health = 20.0
+[entity_kinds.skeleton]
+width = 0.6
+height = 1.99
+max_health = 20.0
+[entity_kinds.cow]
+width = 0.9
+height = 1.4
+max_health = 10.0
+[entity_kinds.sheep]
+width = 0.9
+height = 1.3
+max_health = 8.0
+[entity_kinds.item]
+width = 0.25
+height = 0.25
+max_health = 5.0
+[entity_kinds.arrow]
+width = 0.5
+height = 0.5
+max_health = 1.0
+[entity_kinds.pearl]
+width = 0.25
+height = 0.25
+max_health = 1.0
+[entity_kinds.primed_tnt]
+width = 0.98
+height = 0.98
+max_health = 1.0
+[entity_kinds.minecart]
+width = 0.98
+height = 0.7
+max_health = 6.0
+[entity_kinds.falling_block]
+width = 0.98
+height = 0.98
+max_health = 1.0
+
+[net]
+shard_link = "shard_same_machine"
+gateway_shard_link = "gateway_shard"
+coordinator_link = "gateway_shard"
+client_mix = [["lan", 0.2], ["good_home", 0.6], ["bad_home", 0.2]]
+emulator_seed = 7
+ack_interval_ms = 10
+ack_frame_batch = 64
+reconnect_min_ms = 10             # backoff doubles from min to max
+reconnect_max_ms = 1000
+connect_timeout_ms = 5000         # dial, handshake and metrics-request limit
+send_buffer_max_bytes = 268435456 # unacknowledged frames kept per link
+inbound_queue_frames = 4096       # received frames waiting for the actor, per link
+
+[net.profiles.lan]
+base_ms = 1.0
+jitter_ms = 0.5
+bandwidth_mbit = 100.0
+loss = 0.0
+reorder_prob = 0.0
+reorder_window_ms = 0.0
+
+[net.profiles.good_home]
+base_ms = 20.0
+jitter_ms = 5.0
+bandwidth_mbit = 20.0
+loss = 0.001
+reorder_prob = 0.0
+reorder_window_ms = 0.0
+
+[net.profiles.bad_home]
+base_ms = 75.0
+jitter_ms = 30.0
+bandwidth_mbit = 5.0
+loss = 0.01
+reorder_prob = 0.01
+reorder_window_ms = 20.0
+
+[net.profiles.gateway_shard]
+base_ms = 0.1
+jitter_ms = 0.05
+bandwidth_mbit = 10000.0
+loss = 0.0
+reorder_prob = 0.0
+reorder_window_ms = 0.0
+
+[net.profiles.shard_same_machine]
+base_ms = 0.02
+jitter_ms = 0.01
+bandwidth_mbit = 0.0
+loss = 0.0
+reorder_prob = 0.0
+reorder_window_ms = 0.0
+
+[net.profiles.shard_same_rack]
+base_ms = 0.2
+jitter_ms = 0.1
+bandwidth_mbit = 10000.0
+loss = 0.0
+reorder_prob = 0.0
+reorder_window_ms = 0.0
+
+[net.profiles.shard_cross_region]
+base_ms = 15.0
+jitter_ms = 5.0
+bandwidth_mbit = 1000.0
+loss = 0.0001
+reorder_prob = 0.0
+reorder_window_ms = 0.0
+
+[weather]
+humidity_scale = 2048.0
+humidity_octaves = 4
+instability_scale = 1024.0
+instability_octaves = 3
+time_scale_ticks = 24000.0
+wind_base_speed = 0.008
+wind_gust_amplitude = 0.004
+wind_periods_ticks = [36000.0, 91000.0, 240000.0]
+lattice_spacing_blocks = 64
+lattice_refresh_ticks = 20
+overcast_humidity = 0.60
+rain_humidity = 0.75
+rain_span = 0.15
+thunder_instability = 0.8
+snow_below_temperature = 0.15
+temperature_base_c = 15.0
+temperature_biome_amplitude = 15.0
+temperature_biome_scale = 1024.0
+season_amplitude_c = 10.0
+season_period_ticks = 2304000.0
+day_amplitude_c = 5.0
+day_period_ticks = 24000.0
+temperature_noise_c = 1.0
+intensity_max_step = 0.01
+lightning_base_chance = 0.00005
+lightning_damage = 5.0
+lightning_radius = 3.0
+fire_extinguish_chance = 0.5
+crop_rain_multiplier = 1.5
+frames = true
+frame_interval_ticks = 200
+
+[rules]
+# physics (blocks, ticks)
+gravity_mob = 0.08                 # player, zombie, skeleton, cow, sheep
+gravity_item = 0.04                # item, primed_tnt, minecart, falling_block
+gravity_arrow = 0.05
+gravity_pearl = 0.03
+drag_vertical = 0.98
+drag_horizontal_air = 0.91
+ground_friction = 0.6              # ground drag = drag_horizontal_air * ground_friction
+drag_projectile = 0.99
+walk_speed = 0.216
+sprint_speed = 0.28
+air_control = 0.02
+jump_velocity = 0.42
+step_height = 0.6
+sweep_step = 0.5
+safe_fall_distance = 3.0
+fall_damage_per_block = 1.0
+# combat
+melee_range = 3.0                  # must be <= limits.interaction_radius
+player_melee_damage = 4.0
+zombie_melee_damage = 3.0
+skeleton_melee_damage = 2.0
+knockback_horizontal = 0.4
+knockback_vertical = 0.36
+hurt_invulnerable_ticks = 10
+mob_attack_cooldown = 20
+respawn_x = 256.0
+respawn_z = 256.0
+respawn_fallback_y = 63.0          # sea level + 1, when the respawn column is unreadable
+# projectiles
+arrow_speed = 3.0
+arrow_damage_factor = 2.0
+arrow_owner_grace_ticks = 5
+arrow_stuck_lifetime = 1200
+pearl_speed = 1.5
+pearl_damage = 5.0
+pearl_cooldown = 20
+bow_cooldown = 40
+# items
+pickup_radius_h = 1.0
+pickup_radius_v = 0.5
+item_pickup_delay = 10
+# explosions
+tnt_power = 4.0
+tnt_fuse = 80
+chain_fuse_min = 10
+chain_fuse_max = 30
+explosion_ray_step = 0.3
+explosion_step_decay = 0.225
+explosion_exposure_samples = 3
+# blocks and random ticks
+falling_check_delay = 2
+crop_growth_chance = 0.333
+fire_burnout_chance = 0.25
+fire_spread_chance = 0.1
+leaf_decay_chance = 0.2
+leaf_decay_radius = 4
+# AI
+hostile_sight = 16.0
+retarget_interval = 20
+path_recompute_interval = 20
+path_node_budget = 200
+max_drop_height = 3
+zombie_speed = 0.23
+skeleton_speed = 0.25
+cow_speed = 0.2
+sheep_speed = 0.23
+flee_speed_factor = 1.5
+flee_ticks = 40
+wander_chance = 0.0083
+wander_radius = 8
+zombie_attack_range = 1.5
+skeleton_shoot_range = 12.0
+skeleton_keep_distance = 8.0
+activation_range = 32.0
+ai_inactive_interval = 4
+# spawning
+spawn_interval_ticks = 20
+passive_spawn_interval_ticks = 400
+spawn_attempts_per_player = 4
+spawn_area_radius_chunks = 8
+spawn_min_distance = 24.0
+spawn_max_distance = 128.0
+despawn_far = 128.0
+despawn_random_min = 32.0
+despawn_random_chance = 0.00125
+# rails and leashes
+rail_max_speed = 0.4
+rail_push_accel = 0.02
+rail_slope_accel = 0.0078
+leash_follow_distance = 6.0
+leash_max_distance = 10.0
+[store]
+kind = "rocksdb"
+data_dir = "data"
+postgres_url = ""
+unload_after_ticks = 600
+load_margin_chunks = 2
+save_batch = 256
+disk_latency_ms = 0.0
+disk_iops_cap = 0
+checkpoint_dir = "checkpoints"
+keep_checkpoints = 2
+
+[worldgen]
+sea_level = 62
+base_height = 64
+height_amplitude = 40.0
+height_scale = 384.0
+height_octaves = 5
+mountain_scale = 1024.0
+mountain_amplitude = 48.0
+cave_scale = 48.0
+cave_octaves = 3
+cave_threshold = 0.62
+cave_min_y = -58
+biome_scale = 1024.0
+stone_variant_scale = 24.0
+stone_variant_threshold = 0.55
+dirt_depth = 3
+trees_per_chunk_forest = 8
+trees_per_chunk_plains = 1
+tree_min_height = 4
+tree_max_height = 6
+zstd_level = 3
+ore_coal = [20, 0, 128, 8]
+ore_iron = [10, -64, 64, 6]
+ore_gold = [4, -64, 32, 5]
+ore_diamond = [1, -64, 16, 4]
+[launcher]
+toxiproxy_bin = "toxiproxy-server"
+health_timeout_ms = 30000
+restart_delay_ms = 1000
+stop_timeout_ms = 5000            # SIGTERM to SIGKILL
+poll_ms = 100                     # health and child-exit polling
+ping_samples = 20                 # round trips per link in /ping-all
+ping_timeout_ms = 10000
+
+[net.profiles.shard_test]
+base_ms = 2.0
+jitter_ms = 0.2
+bandwidth_mbit = 0.0
+loss = 0.0
+reorder_prob = 0.0
+reorder_window_ms = 0.0
+
+[net.profiles.gateway_test]
+base_ms = 1.0
+jitter_ms = 0.1
+bandwidth_mbit = 0.0
+loss = 0.0
+reorder_prob = 0.0
+reorder_window_ms = 0.0
+
+[net.profiles.coord_test]
+base_ms = 1.0
+jitter_ms = 0.1
+bandwidth_mbit = 0.0
+loss = 0.0
+reorder_prob = 0.0
+reorder_window_ms = 0.0
+

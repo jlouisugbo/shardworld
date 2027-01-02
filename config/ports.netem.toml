@@ -1,0 +1,34 @@
+[hosts]
+coordinator = "10.77.0.2"
+shard = "10.77.0.10"
+gateway = "10.77.0.100"
+shard_0 = "10.77.0.10"
+shard_1 = "10.77.0.11"
+shard_2 = "10.77.0.12"
+shard_3 = "10.77.0.13"
+shard_4 = "10.77.0.14"
+shard_5 = "10.77.0.15"
+shard_6 = "10.77.0.16"
+shard_7 = "10.77.0.17"
+shard_8 = "10.77.0.18"
+gateway_0 = "10.77.0.100"
+
+[gateway]
+client_base = 25565
+metrics_base = 9000
+
+[shard]
+gateway_link_base = 7100
+neighbor_link_base = 7200
+metrics_base = 9100
+
+[coordinator]
+control = 7300
+metrics = 9300
+
+[toxiproxy]
+api = 8474
+proxy_base = 8000
+
+[postgres]
+port = 5432

@@ -1,0 +1,9 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc cfc6449b69e78117dd42928567f8f742d816f424f8987c78b55b852df0ff3e70 # shrinks to rect = ChunkRect { x0: 0, z0: 0, x1: 2, z1: 6 }, max_tick = 3, items = [(MortonKey(13835058055282163713), Tick(0), []), (MortonKey(13835058055282163714), Tick(0), [])]
+cc 7aa6bbaaf96036c76bf5e7c99adb0788406c62ae9b65896420150e388619ef53 # shrinks to rect = ChunkRect { x0: 0, z0: -2, x1: 4, z1: 1 }, max_tick = 3, items = [(MortonKey(13835058055282163712), Tick(0), []), (MortonKey(7686143364045646507), Tick(0), [])]
+cc 232b83c05d513c8cc5adedcff5b4e5f8e01ded114e00b55843280595d16efc00 # shrinks to rect = ChunkRect { x0: 0, z0: -2, x1: 5, z1: 4 }, max_tick = 1, items = [(MortonKey(7686143364045646522), Tick(0), []), (MortonKey(13835058055282163712), Tick(0), [])]

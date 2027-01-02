@@ -1,0 +1,4 @@
+[world]
+size_blocks = 9216
+[shard]
+size_chunks = 192
