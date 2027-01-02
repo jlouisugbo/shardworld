@@ -86,7 +86,8 @@ fn first_hit<V: IslandView>(
     }
 }
 
-/// Nearest target by (distance, id). `nearby` is in ascending id order.
+/// Nearest target by (distance, id). Items, other projectiles, primed TNT and falling blocks do not
+/// stop a projectile. `nearby` is in ascending id order.
 fn first_entity(
     nearby: &[NearbyEntity],
     e: &Entity,
@@ -96,7 +97,9 @@ fn first_entity(
 ) -> Option<(f64, EntityId)> {
     let mut best: Option<(f64, EntityId)> = None;
     for n in nearby {
-        if n.id == e.id || Some(n.id) == spared {
+        let is_target =
+            n.kind.is_mob() || matches!(n.kind, EntityKind::Player | EntityKind::Minecart);
+        if !is_target || Some(n.id) == spared {
             continue;
         }
         if let Some(dist) = ray_entry(e.pos, dir, n.aabb)

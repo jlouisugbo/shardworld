@@ -17,6 +17,8 @@ Everything runs in one process.
 | --- | --- |
 | `minecraft/` | The server program. `src/net` speaks the Minecraft protocol, with one task per connection. `src/world.rs` has the thread that ticks the cluster. It is a separate workspace because azalea, the protocol library, needs nightly Rust. |
 | `crates/sw-shard` | The shards, and `Cluster`, which ticks them together. Decides on moves, block changes, visibility and handoffs. |
+| `crates/sw-rules` | What blocks and entities do in a tick. Sees the world only through `IslandView`. |
+| `crates/sw-weather` | The weather at a place and time. |
 | `crates/sw-islands` | Ticks groups of chunks of one shard in parallel. |
 | `crates/sw-world` | Blocks, chunk sections and chunks. |
 | `crates/sw-core` | Positions, shard layouts, handoff rules and the configuration. |
@@ -28,15 +30,35 @@ Everything runs in one process.
 any starts the next.
 
 1. Shards take in the players handed to them in the last tick, and apply the moves of their players.
-2. Shards change their blocks in the order of the inputs, and answer requests for chunks.
+2. Shards change their blocks in the order of the inputs, run the rules of the game, and answer
+   requests for chunks.
 3. Shards tell their players what changed in view, and let go of players who have to leave.
 
 A player is therefore in transit only between two ticks, and no input can miss them. The result depends
-only on the inputs, not on threads or on where the borders are. Tests compare runs with different thread
+only on the inputs, not on threads. Where the borders are matters only to the rules of the game, as
+described below. Tests compare runs with different thread
 counts, and a sharded world with a single shard.
 
-In step 2, a shard groups its chunks with changes into islands that share no chunk, and ticks the
-islands in parallel.
+In step 2, a shard groups the chunks where something can happen into islands that share no chunk, and
+ticks the islands in parallel. Something can happen where a player edits, an entity is, or an update is
+due, and near players also where fire, leaves or wheat are. Their neighbors are generated for the tick
+and forgotten if nothing changed in them.
+
+## The rules across borders
+
+A shard changes only its own chunks. It sees the outer two chunks of others as they were at the end of
+the last tick (`Halo`), and sends `Mail` for what it cannot do itself: a changed block, an update that
+is due, an explosion, or an entity that is now on the other side. Mail arrives in the next tick. So water
+spreads the same way as inside a shard, and a redstone signal takes one tick longer for each border.
+An entity is in one shard or in one letter, never both.
+
+Blocks from mail change only if they still are what the sender saw.
+
+## Weather
+
+`WeatherModel::sample_exact` computes humidity and instability from simplex noise, as a pure function of
+the seed, the position and the tick. Wind moves both fields. Shards therefore agree on the weather
+without talking about it. Each player is told the weather where they are, once a second.
 
 ## Handoffs
 

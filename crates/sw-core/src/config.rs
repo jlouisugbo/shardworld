@@ -217,8 +217,16 @@ impl ValidatedConfig {
         }
     }
 
+    /// For logs and run directories, so without the database's address, which can contain a password.
     pub fn to_effective_toml(&self) -> String {
-        let mut out = toml::to_string_pretty(&self.cfg).expect("serialize config");
+        let mut cfg = self.cfg.clone();
+        let store = cfg.ext.get_mut("store").and_then(toml::Value::as_table_mut);
+        if let Some(toml::Value::String(url)) = store.and_then(|s| s.get_mut("postgres_url"))
+            && !url.is_empty()
+        {
+            *url = "<redacted>".to_owned();
+        }
+        let mut out = toml::to_string_pretty(&cfg).expect("serialize config");
         out.push('\n');
         out.push_str("# --- derived ---\n");
         let _ = writeln!(out, "reach_blocks = {}", self.derived.reach_blocks);
@@ -1115,5 +1123,17 @@ mod tests {
         let base = written.split("# --- derived ---").next().unwrap();
         let reparsed = Config::from_toml_str(base).unwrap();
         assert_eq!(reparsed, v.cfg);
+    }
+
+    #[test]
+    fn the_effective_config_hides_the_database_password() {
+        let toml = include_str!("../../../config/default.toml").replace(
+            "postgres_url = \"\"",
+            "postgres_url = \"postgres://a:hunter2@b/c\"",
+        );
+        let v = Config::from_toml_str(&toml).unwrap().validate().unwrap();
+        let written = v.to_effective_toml();
+        assert!(!written.contains("hunter2"));
+        assert!(written.contains("<redacted>"));
     }
 }

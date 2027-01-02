@@ -57,6 +57,9 @@ fn schedule_reaction<V: IslandView>(v: &mut V, pos: BlockPos) {
     if state.wire_power().is_some() {
         v.schedule(pos, 1, UpdateKind::Signal);
     }
+    if state == BlockState::TNT && is_powered(v, pos) {
+        v.schedule(pos, 1, UpdateKind::Signal);
+    }
     if let Some((kind, _)) = state.fluid() {
         let limits = &v.ctx().cfg.limits;
         let cadence = match kind {
@@ -65,6 +68,18 @@ fn schedule_reaction<V: IslandView>(v: &mut V, pos: BlockPos) {
         };
         v.schedule(pos, u64::from(cadence), UpdateKind::Fluid);
     }
+}
+
+/// Whether a powered wire touches the block. A source alone does not ignite TNT.
+fn is_powered<V: IslandView>(v: &V, pos: BlockPos) -> bool {
+    face_neighbors(pos)
+        .into_iter()
+        .filter_map(|n| {
+            v.block(n)
+                .filter(|&s| s != BlockState::SIGNAL_SOURCE)?
+                .wire_power()
+        })
+        .any(|power| power > 0)
 }
 
 fn below(pos: BlockPos) -> BlockPos {
@@ -100,6 +115,11 @@ fn fluid_step<V: IslandView>(v: &mut V, pos: BlockPos) {
         return;
     };
     if flow_into(v, below(pos), kind, FALLING_FLUID_LEVEL) {
+        return;
+    }
+    // Otherwise every block of a waterfall would spread, and each of those would fall and spread.
+    let lies_on_itself = v.block(below(pos)).and_then(BlockState::fluid);
+    if level > 0 && lies_on_itself.is_some_and(|(other, _)| other == kind) {
         return;
     }
     let max_level = match kind {
@@ -206,6 +226,12 @@ fn wire_level(state: BlockState) -> Option<u8> {
 }
 
 fn signal_update<V: IslandView>(v: &mut V, rules: &RulesConfig, pos: BlockPos) {
+    if v.block(pos) == Some(BlockState::TNT) {
+        if is_powered(v, pos) {
+            prime_tnt(v, pos, rules.tnt_fuse);
+        }
+        return;
+    }
     let max_steps = v.ctx().cfg.limits.signal_propagation_blocks;
     let mut scratch = std::mem::take(&mut v.scratch().signal);
     collect_region(v, pos, max_steps, &mut scratch);
@@ -232,8 +258,14 @@ fn signal_update<V: IslandView>(v: &mut V, rules: &RulesConfig, pos: BlockPos) {
             continue;
         }
         for n in face_neighbors(w.pos) {
-            if v.is_owned(n.chunk()) && v.block(n) == Some(BlockState::TNT) {
+            if v.block(n) != Some(BlockState::TNT) {
+                continue;
+            }
+            if v.is_owned(n.chunk()) {
                 prime_tnt(v, n, rules.tnt_fuse);
+            } else {
+                // Its owner sees the power by then.
+                v.schedule(n, 1, UpdateKind::Signal);
             }
         }
     }
@@ -434,6 +466,25 @@ mod tests {
         w.run_ticks(5);
         assert_eq!(at(&w, 11, 65, 10), BlockState::water(2));
         assert_eq!(at(&w, 10, 65, 9), BlockState::water(2));
+    }
+
+    #[test]
+    fn a_waterfall_spreads_only_at_its_foot() {
+        let mut w = flat();
+        w.place_block(BlockPos::new(24, 95, 24), BlockState::water(0));
+        w.run_ticks(400);
+        let count = |y: i32| {
+            let columns = (0..48).flat_map(|x| (0..48).map(move |z| (x, z)));
+            columns
+                .filter(|&(x, z)| at(&w, x, y, z).fluid().is_some())
+                .count()
+        };
+        // The source spreads to its sides once it lies on water, and those fall too.
+        assert_eq!(count(95), 5);
+        for y in 66..95 {
+            assert_eq!(count(y), 5, "at {y}");
+        }
+        assert!((100..200).contains(&count(65)), "{}", count(65));
     }
 
     #[test]

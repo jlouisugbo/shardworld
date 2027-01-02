@@ -67,6 +67,13 @@ impl HttpReply {
         }
     }
 
+    fn forbidden() -> Self {
+        Self {
+            status: 403,
+            body: "not for browsers".to_string(),
+        }
+    }
+
     fn not_found() -> Self {
         Self {
             status: 404,
@@ -134,6 +141,7 @@ fn serve(
     let request = read_head(stream, Instant::now() + io_timeout)?;
     let mut line = request.split_whitespace();
     let reply = match (line.next(), line.next()) {
+        (Some("POST"), _) if is_from_browser(&request) => HttpReply::forbidden(),
         (Some("GET"), Some("/health")) => HttpReply::ok("ok"),
         (Some("GET"), Some("/metrics")) => HttpReply::ok(registry.render()),
         (Some("POST"), Some(path)) => post(path).unwrap_or_else(HttpReply::not_found),
@@ -141,6 +149,7 @@ fn serve(
     };
     let reason = match reply.status {
         200 => "OK",
+        403 => "Forbidden",
         404 => "Not Found",
         _ => "Internal Server Error",
     };
@@ -152,6 +161,13 @@ fn serve(
     );
     stream.write_all(response.as_bytes())?;
     Ok(())
+}
+
+/// Browsers name the page that makes them send a `POST`. Any website could do that to a port on the
+/// computer of its visitor, and our own tools never send this header.
+fn is_from_browser(request: &str) -> bool {
+    let mut headers = request.lines().skip(1).filter_map(|l| l.split_once(':'));
+    headers.any(|(name, _)| name.trim().eq_ignore_ascii_case("origin"))
 }
 
 /// Reads up to the blank line that ends the headers.
@@ -251,6 +267,19 @@ mod tests {
         let mut response = String::new();
         slow.read_to_string(&mut response).unwrap();
         assert!(response.ends_with("\r\n\r\nok"), "{response}");
+    }
+
+    #[test]
+    fn web_pages_cannot_control_a_role() {
+        let _load = load_test_lock();
+        let (_http, addr) = serve_on_free_port();
+        let mut stream = TcpStream::connect(addr).unwrap();
+        stream
+            .write_all(b"POST /echo HTTP/1.1\r\nHost: x\r\norigin: https://a.example\r\n\r\n")
+            .unwrap();
+        let mut response = String::new();
+        stream.read_to_string(&mut response).unwrap();
+        assert!(response.starts_with("HTTP/1.1 403"), "{response}");
     }
 
     #[test]

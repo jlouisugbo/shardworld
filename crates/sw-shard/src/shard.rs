@@ -4,18 +4,21 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
+use sw_core::EntityId;
 use sw_core::{BlockPos, ChunkPos, ChunkRect, HandoffDecision, HandoffRoot, HandoffRules};
 use sw_core::{ShardId, Tick, ValidatedConfig};
-use sw_islands::{
-    BuilderScratch, ChunkMap, IslandPanic, IslandPlan, Mode, build_islands, tick_islands,
-};
+use sw_islands::{BuilderScratch, ChunkMap, IslandPanic, IslandPlan, Mode};
+use sw_rules::RulesCtx;
 use sw_verified::handoff::Owned;
-use sw_world::{BlockState, Chunk, DVec3, Section};
+use sw_weather::WeatherModel;
+use sw_world::{Chunk, DVec3, Entity, EntityKind, Section};
 
 use crate::cluster::{Handoff, Input};
 use crate::flat;
+use crate::gameplay::{Change, Changed, Edit, Halo, Mail, PublicEntity};
 use crate::movement::{MoveChecker, MoveError, Pose};
-use crate::player::{Action, News, Player, PlayerId, PublicPlayer, Seen, Update, view_radius};
+use crate::player::{Action, News, Player, PlayerId, PublicPlayer, Seen, SeenEntity, Update};
+use crate::player::{Weather, view_radius};
 
 /// How far a creative player's eyes may be from the center of a block they change.
 const BLOCK_REACH: f64 = 7.0;
@@ -27,8 +30,14 @@ const VIEW_MARGIN: i32 = 1;
 /// it all at once.
 pub(crate) const MAX_EDITS_PER_TICK: usize = 40;
 
-/// Block changes stay inside their own chunk for now. This lets them reach into the next one.
-const ISLAND_BUFFER_CHUNKS: i32 = 1;
+/// Drawing a bow far enough to shoot takes about this long.
+const TICKS_BETWEEN_SHOTS: u64 = 3;
+/// How often a player's weather is worked out again, in ticks.
+const WEATHER_INTERVAL: u64 = 20;
+/// Smaller changes of the weather are not worth telling.
+const WEATHER_STEP: f32 = 0.005;
+/// Players' entity ids come from no shard. Only arrows refer to them.
+const PLAYERS: ShardId = ShardId(255);
 
 #[derive(Debug, PartialEq, Eq)]
 pub struct ChunkSnapshot {
@@ -39,14 +48,18 @@ pub struct ChunkSnapshot {
 
 pub(crate) struct Shard {
     pub id: ShardId,
-    rect: ChunkRect,
-    /// Only chunks that players changed. The others are generated when needed.
+    pub rect: ChunkRect,
+    /// Chunks that changed, and those in `borrowed`. The others are generated when needed.
     pub chunks: ChunkMap<Box<Chunk>>,
     /// Those that changed since [`crate::Cluster::take_unsaved`] last returned them.
     pub unsaved: BTreeSet<ChunkPos>,
+    /// Loaded although their blocks never changed, because something is in them or is due there.
+    pub borrowed: BTreeSet<ChunkPos>,
     pub players: Owned<Player>,
-    plan: IslandPlan,
-    scratch: BuilderScratch,
+    /// The number of the last entity made here.
+    pub next_entity: u64,
+    pub plan: IslandPlan,
+    pub scratch: BuilderScratch,
 }
 
 /// What all shards share during a tick.
@@ -54,6 +67,8 @@ pub(crate) struct Context<'a> {
     pub cfg: &'a ValidatedConfig,
     pub untouched: &'a flat::Untouched,
     pub rules: &'a HandoffRules,
+    pub gameplay: &'a RulesCtx,
+    pub weather: &'a WeatherModel,
     pub now: Tick,
     pub view_distance: u8,
     pub spawn: Pose,
@@ -67,13 +82,6 @@ pub(crate) struct Command {
     pub input: Input,
 }
 
-/// A block change that its player may request, for the shard that owns the block.
-pub(crate) struct Edit {
-    pub order: usize,
-    pub pos: BlockPos,
-    pub state: BlockState,
-}
-
 /// A request for a chunk, for the shard that owns it.
 pub(crate) struct Watch {
     pub order: usize,
@@ -85,14 +93,40 @@ pub(crate) struct Watch {
 #[derive(Default)]
 pub(crate) struct Applied {
     pub edits: Vec<Edit>,
+    pub mail: Vec<(ShardId, Mail)>,
+    /// Blocks that neighbors may look at.
+    pub border: Halo,
     pub watches: Vec<Watch>,
     pub players: Vec<PublicPlayer>,
 }
 
+/// What a shard has to do in step 2.
+#[derive(Default)]
+pub(crate) struct Work {
+    /// In the order of the inputs.
+    pub edits: Vec<Edit>,
+    /// What was sent in the last tick, then what was shot in this one.
+    pub mail: Vec<Mail>,
+    pub watches: Vec<Watch>,
+}
+
 pub(crate) struct Served {
-    /// The last edit that took effect at each position.
-    pub changes: Vec<Edit>,
+    /// At most one for each position.
+    pub changes: Vec<Changed>,
+    /// For other shards, in the next tick.
+    pub mail: Vec<(ShardId, Mail)>,
+    /// Includes those on the way to another shard.
+    pub entities: Vec<PublicEntity>,
     pub snapshots: Vec<(Watch, ChunkSnapshot)>,
+}
+
+/// What happened in step 2, on all shards.
+pub(crate) struct Scene<'a> {
+    pub players: &'a [PublicPlayer],
+    /// By chunk, and there by id.
+    pub entities: &'a BTreeMap<ChunkPos, Vec<PublicEntity>>,
+    /// In order.
+    pub changes: &'a [Changed],
 }
 
 #[derive(Default)]
@@ -116,6 +150,8 @@ impl Shard {
             rect,
             chunks: ChunkMap::new(),
             unsaved: BTreeSet::new(),
+            borrowed: BTreeSet::new(),
+            next_entity: 0,
             players: Owned::new(),
             plan: IslandPlan::default(),
             scratch: BuilderScratch::default(),
@@ -130,7 +166,11 @@ impl Shard {
 
     /// Step 1: applies the inputs of this shard's players, and collects what other shards must do.
     pub fn apply(&mut self, commands: Vec<Command>, ctx: &Context) -> Applied {
-        let mut applied = Applied::default();
+        let mut applied = Applied {
+            border: self.border_chunks().collect(),
+            ..Applied::default()
+        };
+        let mut shots = Vec::new();
         for Command {
             order,
             player: id,
@@ -145,6 +185,9 @@ impl Shard {
                         moves: MoveChecker::new(ctx.cfg, ctx.now),
                         watched: BTreeSet::new(),
                         visible: BTreeMap::new(),
+                        entities: BTreeMap::new(),
+                        weather: Weather::default(),
+                        next_shot: ctx.now,
                         corrections: 0,
                         last_transfer: None,
                         announced: None,
@@ -184,15 +227,36 @@ impl Shard {
                         state,
                         sequence,
                     } => {
-                        player.news.requests.push(sequence);
-                        if player.news.requests.len() <= MAX_EDITS_PER_TICK
-                            && can_reach(&player.pose, pos)
-                            && is_in_world(pos, ctx.cfg)
+                        if may_edit(player, pos, sequence, ctx) {
+                            let change = Change::Set(state);
+                            applied.edits.push(Edit { order, pos, change });
+                        }
+                    }
+                    Action::Ignite {
+                        pos,
+                        beside,
+                        sequence,
+                    } => {
+                        if may_edit(player, pos, sequence, ctx) && can_reach(&player.pose, beside) {
+                            let change = Change::Ignite { beside };
+                            applied.edits.push(Edit { order, pos, change });
+                        }
+                    }
+                    Action::Shoot { power } => {
+                        if ctx.now >= player.next_shot
+                            && let Some(arrow) = arrow(id, &player.pose, power, ctx)
                         {
-                            applied.edits.push(Edit { order, pos, state });
+                            player.next_shot = ctx.now.plus(TICKS_BETWEEN_SHOTS);
+                            shots.push(arrow);
                         }
                     }
                 }),
+            }
+        }
+        for mut arrow in shots {
+            arrow.id = self.new_entity_id();
+            if let Some(owner) = ctx.cfg.layout().shard_of(arrow.chunk()) {
+                applied.mail.push((owner, Mail::Entity(Box::new(arrow))));
             }
         }
         applied.players = self
@@ -211,17 +275,18 @@ impl Shard {
         applied
     }
 
-    /// Step 2: changes blocks of this shard, then answers requests for its chunks. `edits` must be
-    /// in order. `players` are those of all shards.
+    /// Step 2: changes the blocks and entities of this shard, then answers requests for its chunks.
+    /// `players` are those of all shards.
     pub fn serve(
         &mut self,
-        edits: Vec<Edit>,
-        watches: Vec<Watch>,
+        work: Work,
         players: &[PublicPlayer],
+        halo: &Halo,
         ctx: &Context,
     ) -> Result<Served, IslandPanic> {
-        let changes = self.change_blocks(edits, players, ctx)?;
-        let snapshots = watches
+        let outcome = self.play(work.edits, work.mail, players, halo, ctx)?;
+        let snapshots = work
+            .watches
             .into_iter()
             .map(|watch| {
                 let pos = watch.chunk;
@@ -232,78 +297,20 @@ impl Shard {
                 (watch, ChunkSnapshot { pos, sections })
             })
             .collect();
-        Ok(Served { changes, snapshots })
-    }
-
-    fn change_blocks(
-        &mut self,
-        edits: Vec<Edit>,
-        players: &[PublicPlayer],
-        ctx: &Context,
-    ) -> Result<Vec<Edit>, IslandPanic> {
-        if edits.is_empty() {
-            return Ok(Vec::new());
-        }
-        let mut pending: BTreeMap<ChunkPos, Vec<Edit>> = BTreeMap::new();
-        for edit in edits {
-            pending.entry(edit.pos.chunk()).or_default().push(edit);
-        }
-        let mut generated = Vec::new();
-        for &pos in pending.keys() {
-            if self.chunks.get(pos).is_none() {
-                let chunk = Box::new(flat::chunk(pos, ctx.cfg));
-                assert!(self.chunks.insert(pos, chunk).is_ok(), "it was not loaded");
-                generated.push(pos);
-            }
-        }
-
-        let active: Vec<ChunkPos> = pending.keys().copied().collect();
-        build_islands(
-            &active,
-            ISLAND_BUFFER_CHUNKS,
-            self.rect,
-            self.chunks.positions(),
-            &|chunk| pending[&chunk].len() as u64,
-            &mut self.scratch,
-            &mut self.plan,
-        )
-        .expect("both chunk lists come from sorted maps");
-        let outputs = tick_islands(&mut self.chunks, &self.plan, ctx.mode, |island, chunks| {
-            let mut changed = BTreeMap::new();
-            for &pos in &island.active {
-                let chunk = chunks.get_mut(pos).expect("active chunks are loaded");
-                for &Edit { order, pos, state } in &pending[&pos] {
-                    if chunk.get(pos) != state && allows(chunk, pos, state, players) {
-                        chunk.set(pos, state);
-                        changed.insert(pos, Edit { order, pos, state });
-                    }
-                }
-            }
-            changed
+        Ok(Served {
+            changes: outcome.changes,
+            mail: outcome.mail,
+            entities: outcome.entities,
+            snapshots,
         })
-        .expect("the plan was just built for these chunks");
-        let mut changes = Vec::new();
-        for output in outputs {
-            changes.extend(output?.into_values());
-        }
-
-        let changed: BTreeSet<ChunkPos> = changes.iter().map(|edit| edit.pos.chunk()).collect();
-        for pos in generated {
-            if !changed.contains(&pos) {
-                self.chunks.remove(pos);
-            }
-        }
-        self.unsaved.extend(changed);
-        Ok(changes)
     }
 
     /// Step 3: tells this shard's players what happened, and then lets go of those who have to
-    /// change shard. `players` are those of all shards, ascending, and `changes` are in order.
+    /// change shard. The players of the scene are ascending.
     pub fn show(
         &mut self,
         mut snapshots: BTreeMap<PlayerId, Vec<ChunkSnapshot>>,
-        players: &[PublicPlayer],
-        changes: &[Edit],
+        scene: &Scene,
         ctx: &Context,
     ) -> Shown {
         let mut shown = Shown::default();
@@ -329,14 +336,16 @@ impl Shard {
                 if news.corrected {
                     send(Update::Corrected(player.pose));
                 }
-                show_blocks(player, chunks, changes, &mut send);
+                show_weather(player, ctx, &mut send);
+                show_blocks(player, chunks, scene.changes, &mut send);
                 for chunk in news.refused {
                     send(Update::ChunkRefused(chunk));
                 }
                 for sequence in news.requests {
                     send(Update::BlockRequestDone { sequence });
                 }
-                show_players(id, player, players, &mut send);
+                show_players(id, player, scene.players, &mut send);
+                show_entities(player, scene.entities, &mut send);
                 if !updates.is_empty() {
                     shown.updates.push((id, updates));
                 }
@@ -407,26 +416,49 @@ fn can_reach(player: &Pose, pos: BlockPos) -> bool {
     center.sub(eyes).length() <= BLOCK_REACH
 }
 
+/// Counts the request, which is answered either way.
+fn may_edit(player: &mut Player, pos: BlockPos, sequence: u32, ctx: &Context) -> bool {
+    player.news.requests.push(sequence);
+    player.news.requests.len() <= MAX_EDITS_PER_TICK
+        && can_reach(&player.pose, pos)
+        && is_in_world(pos, ctx.cfg)
+}
+
+/// An arrow without an id that leaves the player's eyes, with `power` from 0 to 1.
+fn arrow(shooter: PlayerId, from: &Pose, power: f64, ctx: &Context) -> Option<Entity> {
+    if !(power > 0.0 && power <= 1.0) {
+        return None;
+    }
+    let (yaw, pitch) = (
+        f64::from(from.yaw).to_radians(),
+        f64::from(from.pitch).to_radians(),
+    );
+    let direction = DVec3::new(
+        -yaw.sin() * pitch.cos(),
+        -pitch.sin(),
+        yaw.cos() * pitch.cos(),
+    );
+    let mut eyes = from.pos;
+    eyes.y += EYE_HEIGHT;
+    let gameplay = ctx.gameplay;
+    let mut arrow = Entity::new(EntityId(0), EntityKind::Arrow, eyes, &gameplay.kinds);
+    arrow.vel = direction * (power * gameplay.rules.arrow_speed);
+    arrow.owner = EntityId::new(PLAYERS, shooter.key());
+    Some(arrow)
+}
+
 fn is_in_world(pos: BlockPos, cfg: &ValidatedConfig) -> bool {
     (cfg.world.min_y..cfg.derived.max_y).contains(&pos.y)
         && cfg.layout().world_rect().contains(pos.chunk())
 }
 
-fn allows(chunk: &Chunk, pos: BlockPos, state: BlockState, players: &[PublicPlayer]) -> bool {
-    if state.is_air() {
-        return true;
-    }
-    let is_blocked = state.info().solid && players.iter().any(|player| player.pose.touches(pos));
-    !is_blocked && chunk.get(pos).info().replaceable
-}
-
 fn show_blocks(
     player: &Player,
     chunks: Vec<ChunkSnapshot>,
-    changes: &[Edit],
+    changes: &[Changed],
     send: &mut impl FnMut(Update),
 ) {
-    for &Edit { pos, state, .. } in changes {
+    for &Changed { pos, state, .. } in changes {
         let chunk = pos.chunk();
         // A snapshot from this tick has the change already.
         if player.watched.contains(&chunk) && chunks.iter().all(|new| new.pos != chunk) {
@@ -436,6 +468,64 @@ fn show_blocks(
     for chunk in chunks {
         send(Update::Chunk(chunk));
     }
+}
+
+fn show_weather(player: &mut Player, ctx: &Context, send: &mut impl FnMut(Update)) {
+    if !ctx.now.0.is_multiple_of(WEATHER_INTERVAL) {
+        return;
+    }
+    let DVec3 { x, z, .. } = player.pose.pos;
+    let sample = ctx.weather.sample_exact(x, z, ctx.now);
+    let weather = Weather {
+        rain: sample.rain as f32,
+        thunder: sample.thunder as f32,
+    };
+    let differs = |before: f32, now: f32| {
+        (before - now).abs() >= WEATHER_STEP || (before > 0.0) != (now > 0.0)
+    };
+    let told = player.weather;
+    if differs(told.rain, weather.rain) || differs(told.thunder, weather.thunder) {
+        player.weather = weather;
+        send(Update::Weather(weather));
+    }
+}
+
+fn show_entities(
+    player: &mut Player,
+    entities: &BTreeMap<ChunkPos, Vec<PublicEntity>>,
+    send: &mut impl FnMut(Update),
+) {
+    let Player {
+        watched,
+        entities: known,
+        ..
+    } = player;
+    let in_view = entities
+        .iter()
+        .filter(|(chunk, _)| watched.contains(chunk))
+        .flat_map(|(_, entities)| entities);
+    let mut seen = BTreeMap::new();
+    for entity in in_view {
+        let now = SeenEntity {
+            pos: entity.pos,
+            vel: entity.vel,
+        };
+        match known.remove(&entity.id) {
+            None => send(Update::EntityAppeared(entity.clone())),
+            Some(before) if before != now => send(Update::EntityMoved {
+                id: entity.id,
+                pos: entity.pos,
+                vel: entity.vel,
+                on_ground: entity.on_ground,
+            }),
+            Some(_) => {}
+        }
+        seen.insert(entity.id, now);
+    }
+    for &id in known.keys() {
+        send(Update::EntityVanished(id));
+    }
+    *known = seen;
 }
 
 fn show_players(

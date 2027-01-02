@@ -194,10 +194,12 @@ wind_gust_amplitude = 0.004
 wind_periods_ticks = [36000.0, 91000.0, 240000.0]
 lattice_spacing_blocks = 64
 lattice_refresh_ticks = 20
-overcast_humidity = 0.60
-rain_humidity = 0.75
-rain_span = 0.15
-thunder_instability = 0.8
+# The specification had 0.60, 0.75, 0.15 and 0.8, with which it rains 1.4% of the time and almost never
+# thunders. With these it rains about 21% and thunders about 5% of the time.
+overcast_humidity = 0.55
+rain_humidity = 0.60
+rain_span = 0.10
+thunder_instability = 0.6
 snow_below_temperature = 0.15
 temperature_base_c = 15.0
 temperature_biome_amplitude = 15.0

@@ -54,5 +54,5 @@ The first two are tests in `minecraft/tests/borders.rs`. The third is still open
 
 ## Not included
 
-Survival gameplay (inventory, crafting, health, mobs, redstone, fluids), the Nether and End,
+Survival gameplay (inventory, crafting, health, mobs), the Nether and End,
 saving players' positions, several game versions, account checks, and running shards on several machines.

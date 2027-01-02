@@ -5,7 +5,7 @@ use std::sync::LazyLock;
 
 use azalea_block::{BlockState as McBlockState, BlockTrait};
 use azalea_registry::builtin::{BlockKind, ItemKind};
-use sw_world::{BlockState, FluidKind, RailShape};
+use sw_world::{BlockState, FluidKind, ItemKind as OurItemKind, RailShape};
 
 static MINECRAFT_STATES: LazyLock<Vec<McBlockState>> = LazyLock::new(|| {
     (0..BlockState::COUNT)
@@ -42,15 +42,57 @@ pub fn to_minecraft(state: BlockState) -> McBlockState {
     MINECRAFT_STATES[usize::from(state.0)]
 }
 
-/// The block an item places, or `None` if we have no such block.
-pub fn placed_by(item: ItemKind) -> Option<BlockState> {
+/// What an item in a player's hand can do.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Held {
+    Block(BlockState),
+    Bow,
+    Lighter,
+}
+
+/// `None` if the item can do nothing here.
+pub fn held(item: ItemKind) -> Option<Held> {
     let name = item.to_str().strip_prefix("minecraft:")?;
-    if name == "redstone_block" {
-        return Some(BlockState::SIGNAL_SOURCE);
+    let block = match name {
+        "bow" => return Some(Held::Bow),
+        "flint_and_steel" => return Some(Held::Lighter),
+        "redstone_block" => BlockState::SIGNAL_SOURCE,
+        "redstone" => BlockState::wire(0),
+        // Takes away the fluid it is used on.
+        "bucket" => BlockState::AIR,
+        "water_bucket" => BlockState::water(0),
+        "lava_bucket" => BlockState::lava(0),
+        "rail" => BlockState::rail(RailShape::NorthSouth),
+        "snow" => BlockState::SNOW_LAYER,
+        "wheat_seeds" => BlockState::wheat(0),
+        // Of the others, only solid blocks share their name with the item that places them. The item
+        // called "wheat", for example, is the harvested crop.
+        _ => BlockState::from_name(name).filter(|state| state.info().solid)?,
+    };
+    Some(Held::Block(block))
+}
+
+/// What a dropped item looks like. Fluids and fire cannot be items, and look like barriers.
+pub fn to_minecraft_item(item: OurItemKind) -> ItemKind {
+    let Some(block) = item.as_block() else {
+        return match item {
+            OurItemKind::BEEF => ItemKind::Beef,
+            OurItemKind::MUTTON => ItemKind::Mutton,
+            OurItemKind::WOOL => ItemKind::WhiteWool,
+            OurItemKind::ROTTEN_FLESH => ItemKind::RottenFlesh,
+            OurItemKind::BONE => ItemKind::Bone,
+            OurItemKind::ARROW => ItemKind::Arrow,
+            OurItemKind::ENDER_PEARL => ItemKind::EnderPearl,
+            OurItemKind::WHEAT => ItemKind::Wheat,
+            OurItemKind::SEEDS => ItemKind::WheatSeeds,
+            _ => ItemKind::Barrier,
+        };
+    };
+    match describe(block).0 {
+        "redstone_wire" => ItemKind::Redstone,
+        "wheat" => ItemKind::WheatSeeds,
+        name => name.parse().unwrap_or(ItemKind::Barrier),
     }
-    // Only solid blocks share their name with the item that places them. The item called "wheat",
-    // for example, is the harvested crop.
-    BlockState::from_name(name).filter(|state| state.info().solid)
 }
 
 /// # Panics
@@ -65,6 +107,14 @@ fn lookup(state: BlockState) -> McBlockState {
         block
             .set_property(key, &value)
             .unwrap_or_else(|_| panic!("{name} has no property {key}={value}"));
+    }
+    if state.wire_power().is_some() && state != BlockState::SIGNAL_SOURCE {
+        // Power goes in all directions, and without these a wire looks like a dot.
+        for side in ["north", "east", "south", "west"] {
+            block
+                .set_property(side, "side")
+                .unwrap_or_else(|_| panic!("{name} has no property {side}"));
+        }
     }
     block.as_block_state()
 }
@@ -122,8 +172,8 @@ mod tests {
         89, 90, 91, 92, 93, 94, 95, 96, // lava
         105, 107, 109, 111, // rails
         7316, 7318, 7320, 7322, 7324, 7326, 7328, 7330, 7332, 7334, // redstone wire
-        6727, 6736, 6745, 6754, 6763, 6772, 6781, 6790, 6799, 6808, 6817, 6826, 6835, 6844, 6853,
-        6862, // redstone block, fire, snow, ice, obsidian
+        6147, 6156, 6165, 6174, 6183, 6192, 6201, 6210, 6219, 6228, 6237, 6246, 6255, 6264, 6273,
+        6282, // redstone block, fire, snow, ice, obsidian
         13491, 4962, 8589, 8597, 4925,
     ];
 
@@ -196,14 +246,43 @@ mod tests {
     }
 
     #[test]
-    fn items_place_the_matching_block() {
-        assert_eq!(placed_by(ItemKind::Stone), Some(BlockState::STONE));
-        assert_eq!(
-            placed_by(ItemKind::RedstoneBlock),
-            Some(BlockState::SIGNAL_SOURCE)
-        );
+    fn dropped_items_look_like_themselves() {
+        for (item, expected) in [
+            (OurItemKind::from_block(BlockState::SAND), ItemKind::Sand),
+            (
+                OurItemKind::from_block(BlockState::wire(3)),
+                ItemKind::Redstone,
+            ),
+            (
+                OurItemKind::from_block(BlockState::water(0)),
+                ItemKind::Barrier,
+            ),
+            (OurItemKind::WOOL, ItemKind::WhiteWool),
+        ] {
+            assert_eq!(to_minecraft_item(item), expected);
+        }
+    }
+
+    #[test]
+    fn items_do_what_they_do_in_minecraft() {
+        for (item, block) in [
+            (ItemKind::Stone, BlockState::STONE),
+            (ItemKind::Tnt, BlockState::TNT),
+            (ItemKind::RedstoneBlock, BlockState::SIGNAL_SOURCE),
+            (ItemKind::Redstone, BlockState::wire(0)),
+            (ItemKind::Bucket, BlockState::AIR),
+            (ItemKind::WaterBucket, BlockState::water(0)),
+            (ItemKind::LavaBucket, BlockState::lava(0)),
+            (ItemKind::Rail, BlockState::rail(RailShape::NorthSouth)),
+            (ItemKind::Snow, BlockState::SNOW_LAYER),
+            (ItemKind::WheatSeeds, BlockState::wheat(0)),
+        ] {
+            assert_eq!(held(item), Some(Held::Block(block)), "{item}");
+        }
+        assert_eq!(held(ItemKind::Bow), Some(Held::Bow));
+        assert_eq!(held(ItemKind::FlintAndSteel), Some(Held::Lighter));
         for item in [ItemKind::Air, ItemKind::Wheat, ItemKind::DiamondSword] {
-            assert_eq!(placed_by(item), None, "{item}");
+            assert_eq!(held(item), None, "{item}");
         }
     }
 }

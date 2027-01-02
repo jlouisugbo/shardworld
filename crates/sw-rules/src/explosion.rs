@@ -1,7 +1,7 @@
 use rand_chacha::ChaCha8Rng;
 use rand_core::{RngCore, SeedableRng};
 use sw_core::{BlockPos, CHUNK_SIZE, ChunkPos, EntityId, LimitsConfig, StreamKind, stream_seed};
-use sw_world::{Aabb, BlockState, DVec3};
+use sw_world::{Aabb, BlockState, DVec3, EntityKind};
 
 use crate::blocks::{prime_tnt, set_block_notify};
 use crate::combat::apply_damage;
@@ -9,6 +9,9 @@ use crate::config::RulesConfig;
 use crate::geom::{block_at, center, cube, segment_is_clear, unit_draw};
 use crate::links;
 use crate::view::{DamageKind, IslandView, NearbyEntity, OutboxEntry};
+
+/// In one island. Keeps a large pile of TNT from stopping the world.
+const MAX_EXPLOSIONS_PER_TICK: usize = 8;
 
 /// Rays start on the surface of a cube of this many points per edge.
 const RAY_GRID: u32 = 16;
@@ -144,7 +147,13 @@ fn entity_hit(
     if dist > 1.0 {
         return None;
     }
-    let impact = (1.0 - dist) * exposure(input.center, block, n.aabb, rules);
+    // Nothing hurts primed TNT, which is only pushed. A pile of it has thousands of them next to each
+    // explosion, too many to trace rays to.
+    let seen = match n.kind {
+        EntityKind::PrimedTnt => 1.0,
+        _ => exposure(input.center, block, n.aabb, rules),
+    };
+    let impact = (1.0 - dist) * seen;
     let damage = ((impact * impact + impact) / 2.0 * 7.0 * reach + 1.0).floor();
     (damage > 0.0).then(|| EntityHit {
         id: n.id,
@@ -179,10 +188,12 @@ fn exposure(
     f64::from(exposed) / f64::from(n * n * n)
 }
 
-/// Blows up the TNT entities whose fuse ran out this tick, in ascending id order.
+/// Blows up the TNT entities whose fuse ran out, in ascending id order. Those beyond the limit keep
+/// their fuse of 0 and are here again in the next tick.
 pub(crate) fn resolve_explosions<V: IslandView>(v: &mut V, rules: &RulesConfig) {
     let mut sources = std::mem::take(&mut v.scratch().pending_explosions);
     sources.sort_unstable();
+    sources.truncate(MAX_EXPLOSIONS_PER_TICK);
     for source in sources.drain(..) {
         if let Some(e) = links::remove(v, source) {
             let seed = stream_seed(v.world_seed(), v.tick(), StreamKind::Explosion, source.0);
@@ -278,7 +289,6 @@ fn reaches_foreign_chunk<V: IslandView>(v: &V, center: DVec3) -> bool {
 mod tests {
     use proptest::prelude::*;
     use sw_core::ShardId;
-    use sw_world::EntityKind;
 
     use super::*;
     use crate::testing::SimpleWorld;

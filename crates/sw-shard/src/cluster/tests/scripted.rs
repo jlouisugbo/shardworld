@@ -195,7 +195,8 @@ impl Client {
                 self.asked.remove(chunk);
                 self.refusals += 1;
             }
-            Update::Shard(_) => {}
+            Update::Shard(_) | Update::Weather(_) => {}
+            Update::EntityAppeared(_) | Update::EntityMoved { .. } | Update::EntityVanished(_) => {}
             Update::Chunk(chunk) => {
                 if self.asked.contains(&chunk.pos) {
                     self.chunks.insert(chunk.pos, chunk.sections.to_vec());

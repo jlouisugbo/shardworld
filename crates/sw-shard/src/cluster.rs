@@ -4,13 +4,17 @@
 //!
 //! 1. Shards take in the players sent to them at the end of the last tick, and apply the inputs of
 //!    their players.
-//! 2. Shards change their blocks, in the order of the inputs, and answer requests for chunks.
+//! 2. Shards change their blocks and entities, first in the order of the inputs and then by the rules
+//!    of the game, and answer requests for chunks.
 //! 3. Shards tell their players what they can see, and let go of players who have to leave.
 //!
 //! So nobody is between shards while inputs, blocks or views are handled. Every block change of a
 //! tick comes after every move of that tick, on all shards. When several players change the same
 //! block in one tick, their inputs take effect in the order given to [`Cluster::tick`], and everyone
 //! is told only the last state. None of this depends on where the borders are, so players cannot tell.
+//!
+//! Entities and the rules do notice borders a little: what one shard does to the next takes effect one
+//! tick later than it would inside a shard.
 
 mod saving;
 #[cfg(test)]
@@ -18,16 +22,20 @@ mod tests;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::mem;
+use std::sync::Arc;
 
 use rayon::iter::{IndexedParallelIterator, IntoParallelRefMutIterator, ParallelIterator};
-use sw_core::{BlockPos, HandoffError, HandoffRules, ShardId, Tick, ValidatedConfig};
+use sw_core::{BlockPos, ChunkPos, HandoffError, HandoffRules, ShardId, Tick, ValidatedConfig};
 use sw_islands::{IslandPanic, Mode};
+use sw_rules::RulesCtx;
+use sw_weather::{WeatherConfig, WeatherModel};
 use thiserror::Error;
 
 use crate::flat;
+use crate::gameplay::{Halo, Mail, PublicEntity};
 use crate::movement::Pose;
 use crate::player::{Action, PlayerId, Profile, Update};
-use crate::shard::{Command, Context, Shard, Transfer};
+use crate::shard::{Command, Context, Scene, Shard, Transfer, Work};
 
 const MAX_SHARDS: u32 = 255;
 
@@ -72,6 +80,8 @@ pub enum ClusterError {
     ViewDistance(i32),
     #[error(transparent)]
     Seams(#[from] HandoffError),
+    #[error("the settings of the game: {0}")]
+    Gameplay(String),
 }
 
 /// A shard may be left with half-ticked chunks, so the whole cluster has to stop.
@@ -87,12 +97,16 @@ pub struct Cluster {
     cfg: ValidatedConfig,
     untouched: flat::Untouched,
     rules: HandoffRules,
+    gameplay: Arc<RulesCtx>,
+    weather: WeatherModel,
     mode: Mode,
     view_distance: u8,
     /// The last tick that ran.
     now: Tick,
     shards: Vec<Shard>,
     in_transit: Vec<Transfer>,
+    /// What shards sent each other in the last tick, by receiver.
+    mail: Vec<Vec<Mail>>,
     /// The shard of every player in the world, or the one they are leaving.
     homes: BTreeMap<PlayerId, ShardId>,
     spawn_column: BlockPos,
@@ -112,6 +126,8 @@ impl Cluster {
         Ok(Self {
             untouched: flat::Untouched::default(),
             rules: HandoffRules::new(&cfg.seams)?,
+            gameplay: gameplay(&cfg)?,
+            weather: weather(&cfg)?,
             mode,
             view_distance: u8::try_from(view_distance)
                 .map_err(|_| ClusterError::ViewDistance(view_distance))?,
@@ -121,6 +137,7 @@ impl Cluster {
                 .map(|id| Shard::new(id, layout.rect(id)))
                 .collect(),
             in_transit: Vec::new(),
+            mail: layout.shards().map(|_| Vec::new()).collect(),
             homes: BTreeMap::new(),
             spawn_column,
             spawn_shard: layout
@@ -155,6 +172,8 @@ impl Cluster {
             cfg: &self.cfg,
             untouched: &self.untouched,
             rules: &self.rules,
+            gameplay: &self.gameplay,
+            weather: &self.weather,
             now: self.now,
             view_distance: self.view_distance,
             spawn: self.spawn,
@@ -165,31 +184,39 @@ impl Cluster {
         });
 
         let mut players = Vec::new();
-        let mut requests: Vec<_> = layout.shards().map(|_| (Vec::new(), Vec::new())).collect();
+        let mut halo = Halo::new();
+        let mut requests: Vec<Work> = mem::take(&mut self.mail)
+            .into_iter()
+            .map(|mail| Work {
+                mail,
+                ..Work::default()
+            })
+            .collect();
         for shard in applied {
             players.extend(shard.players);
+            halo.extend(shard.border);
+            for (to, mail) in shard.mail {
+                requests[to.index()].mail.push(mail);
+            }
             for edit in shard.edits {
                 let owner = layout.shard_of(edit.pos.chunk()).expect("edits are inside");
-                requests[owner.index()].0.push(edit);
+                requests[owner.index()].edits.push(edit);
             }
             for watch in shard.watches {
                 // Chunks outside the world are empty, which any shard can tell.
                 let owner = layout.shard_of(watch.chunk).unwrap_or(watch.home);
-                requests[owner.index()].1.push(watch);
+                requests[owner.index()].watches.push(watch);
             }
         }
         players.sort_unstable_by_key(|player| player.id);
-        let served = on_each(
-            &mut self.shards,
-            requests,
-            self.mode,
-            |shard, (mut edits, watches)| {
-                edits.sort_unstable_by_key(|edit| edit.order);
-                shard.serve(edits, watches, &players, &ctx)
-            },
-        );
+        let served = on_each(&mut self.shards, requests, self.mode, |shard, mut work| {
+            work.edits.sort_unstable_by_key(|edit| edit.order);
+            shard.serve(work, &players, &halo, &ctx)
+        });
 
         let (mut changes, mut snapshots) = (Vec::new(), Vec::new());
+        let mut entities: BTreeMap<ChunkPos, Vec<PublicEntity>> = BTreeMap::new();
+        self.mail = layout.shards().map(|_| Vec::new()).collect();
         for (shard, served) in layout.shards().zip(served) {
             let served = served.map_err(|panic| ShardFailed {
                 shard,
@@ -197,9 +224,18 @@ impl Cluster {
                 panic,
             })?;
             changes.extend(served.changes);
+            for entity in served.entities {
+                entities.entry(entity.chunk()).or_default().push(entity);
+            }
+            for (to, mail) in served.mail {
+                self.mail[to.index()].push(mail);
+            }
             snapshots.extend(served.snapshots);
         }
-        changes.sort_unstable_by_key(|edit| edit.order);
+        changes.sort_unstable_by_key(|change| (change.order, change.pos));
+        for entities in entities.values_mut() {
+            entities.sort_unstable_by_key(|entity| entity.id);
+        }
         snapshots.sort_unstable_by_key(|(watch, _)| watch.order);
         let mut answers: Vec<BTreeMap<_, Vec<_>>> =
             layout.shards().map(|_| BTreeMap::new()).collect();
@@ -207,8 +243,13 @@ impl Cluster {
             let of_player = answers[watch.home.index()].entry(watch.player);
             of_player.or_default().push(snapshot);
         }
+        let scene = Scene {
+            players: &players,
+            entities: &entities,
+            changes: &changes,
+        };
         let shown = on_each(&mut self.shards, answers, self.mode, |shard, answers| {
-            shard.show(answers, &players, &changes, &ctx)
+            shard.show(answers, &scene, &ctx)
         });
 
         let mut report = TickReport::default();
@@ -268,6 +309,21 @@ impl Cluster {
         assert_eq!(ids.len(), found.len(), "a player is in two places");
         assert!(ids.iter().eq(self.homes.keys()), "a player is lost");
     }
+}
+
+fn gameplay(cfg: &ValidatedConfig) -> Result<Arc<RulesCtx>, ClusterError> {
+    let cfg = cfg.cfg.clone().validate();
+    cfg.and_then(RulesCtx::new)
+        .map_err(|error| ClusterError::Gameplay(error.to_string()))
+}
+
+fn weather(cfg: &ValidatedConfig) -> Result<WeatherModel, ClusterError> {
+    let settings: Option<WeatherConfig> = cfg
+        .ext_section("weather")
+        .map_err(|error| ClusterError::Gameplay(error.to_string()))?;
+    let settings =
+        settings.ok_or_else(|| ClusterError::Gameplay("[weather] is missing".to_owned()))?;
+    Ok(WeatherModel::new(cfg.run.seed, settings))
 }
 
 fn on_each<W: Send, R: Send>(

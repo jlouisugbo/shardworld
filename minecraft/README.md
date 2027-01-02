@@ -88,9 +88,14 @@ Automated checks cannot see the screen, so a person has to do this. It takes abo
     than 8 blocks away first so that the shards differ. Then meet at the sand. Each should see the
     other move, turn and build, and neither should flicker when one of you crosses. Two clients with
     the same name cannot be in the world together: the second replaces the first.
-13. Press Ctrl-C in the server's terminal. The client should show a message that starts with "The
+13. Put `redstone dust`, a `block of redstone`, `TNT`, `sand`, a `water bucket`, `flint and steel` and a
+    `bow` into the hotbar. Lay a wire across the sand that marks the border and put the block of redstone
+    at one end: all of it lights up. TNT next to a wire or used with flint and steel explodes after four
+    seconds. Sand falls, water spreads over the border, and arrows fly across and stick.
+14. Walk about 400 blocks west after starting the server. It rains there.
+15. Press Ctrl-C in the server's terminal. The client should show a message that starts with "The
     server stopped".
-14. Start the server again and join. The blocks you placed and broke should be as you left them.
+16. Start the server again and join. The blocks you placed and broke should be as you left them.
 
 If something fails, note the step, the text on the client's screen, the server's output with
 `RUST_LOG=debug`, and the client's `logs/latest.log`.
@@ -137,6 +142,11 @@ java -cp "classes:$CP" OfficialCodecCheck 127.0.0.1 25565   # with our server ru
 
 - Light is computed per column. After you build an overhang and reload the chunk, the space under it is
   darker than it should be.
-- Nothing reacts to changed blocks: sand floats, fluids stay.
+- Entities are not saved, so arrows are gone after a restart. Falling sand and lit TNT turn back into
+  blocks when the server stops, but are lost if it crashes.
+- Flowing water and lava do not recede. Put blocks into them, or use an empty bucket.
+- Explosions make no sound and no smoke, and arrows fly through players.
+- Redstone has only wires and power blocks. Like in the original design, TNT needs a wire next to it.
+- The weather starts over when the server does.
 - No chat, commands, pick-block, swapping hands, or arm and sneak animations.
 - The traffic is not encrypted.

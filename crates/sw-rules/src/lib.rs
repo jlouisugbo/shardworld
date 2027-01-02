@@ -13,6 +13,7 @@ mod physics;
 mod projectile;
 mod random_tick;
 mod scratch;
+pub mod seam;
 mod spawn;
 pub mod testing;
 mod view;

@@ -77,6 +77,23 @@ impl Chunk {
         }
     }
 
+    /// A chunk at `pos` with the same blocks and nothing else. Shares them until either changes.
+    pub fn copy_blocks_to(&self, pos: ChunkPos) -> Self {
+        Self {
+            pos,
+            min_y: self.min_y,
+            sections: Arc::clone(&self.sections),
+            heightmap: self.heightmap.clone(),
+            block_entities: BTreeMap::new(),
+            scheduled: BTreeSet::new(),
+            next_seq: 0,
+            entities: BTreeMap::new(),
+            grid: SpatialGrid::new(),
+            owner_tag: u32::MAX,
+            dirty: DirtyFlags::default(),
+        }
+    }
+
     pub fn get(&self, p: BlockPos) -> BlockState {
         debug_assert!(p.chunk() == self.pos);
         let max_y = self.min_y + self.sections.len() as i32 * 16;
@@ -147,7 +164,22 @@ impl Chunk {
         self.heightmap[idx] as i32
     }
 
+    /// Does nothing if the same update is due at that tick already.
     pub fn schedule(&mut self, due: Tick, pos: BlockPos, kind: UpdateKind) {
+        let first = ScheduledUpdate {
+            due,
+            pos,
+            seq: 0,
+            kind: UpdateKind::Fluid,
+        };
+        let mut same = self.scheduled.range(first..);
+        let is_there = same
+            .by_ref()
+            .take_while(|u| u.due == due && u.pos == pos)
+            .any(|u| u.kind == kind);
+        if is_there {
+            return;
+        }
         let seq = self.next_seq;
         self.next_seq += 1;
         self.scheduled.insert(ScheduledUpdate {

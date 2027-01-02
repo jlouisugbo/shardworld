@@ -106,7 +106,9 @@ public class OfficialCodecCheck {
         b.enterWorld();
         checkPlayersSeeEachOther(a, b);
         checkBlocks(a, b);
+        checkGameplay(a, b);
         checkWalk(b);
+        checkRain(b);
         b.socket.close();
         a.await(ClientboundRemoveEntitiesPacket.class, p -> p.entityIds().contains(b.entityId));
         a.await(ClientboundPlayerInfoRemovePacket.class, p -> true);
@@ -203,6 +205,63 @@ public class OfficialCodecCheck {
         }
         b.await(ClientboundBlockChangedAckPacket.class, p -> p.sequence() == 8);
         pass("breaking and placing");
+    }
+
+    static void place(Client client, net.minecraft.world.item.Item item, BlockPos floor, int sequence) throws IOException {
+        client.send(new ServerboundSetCreativeModeSlotPacket(36, new ItemStack(item)));
+        client.send(new ServerboundUseItemOnPacket(InteractionHand.MAIN_HAND,
+            new BlockHitResult(Vec3.atCenterOf(floor), Direction.UP, floor, false), sequence));
+    }
+
+    static ClientboundAddEntityPacket awaitEntity(Client client, String type) throws IOException {
+        return client.await(ClientboundAddEntityPacket.class,
+            p -> BuiltInRegistries.ENTITY_TYPE.getKey(p.getType()).getPath().equals(type));
+    }
+
+    static void awaitRemoval(Client client, ClientboundAddEntityPacket entity) throws IOException {
+        client.await(ClientboundRemoveEntitiesPacket.class, p -> p.entityIds().contains(entity.getId()));
+    }
+
+    /** What b does, as a sees it. */
+    static void checkGameplay(Client a, Client b) throws IOException {
+        BlockPos floor = new BlockPos(1564, -61, 2300);
+        place(b, Items.REDSTONE, floor, 20);
+        a.await(ClientboundBlockUpdatePacket.class, p -> p.getPos().equals(floor.above())
+            && p.getBlockState().toString().contains("east=side,north=side,power=0,south=side,west=side"));
+        place(b, Items.SAND, floor.south(3), 21);
+        place(b, Items.SAND, floor.south(3).above(), 22);
+        b.send(new ServerboundPlayerActionPacket(
+            ServerboundPlayerActionPacket.Action.START_DESTROY_BLOCK, floor.south(3).above(), Direction.UP, 23));
+        var sand = awaitEntity(a, "falling_block");
+        check(Block.stateById(sand.getData()) == Blocks.SAND.defaultBlockState(), "falling sand " + sand.getData());
+        awaitRemoval(a, sand);
+        place(b, Items.TNT, floor.east(), 26);
+        place(b, Items.REDSTONE_BLOCK, floor.west(), 27);
+        awaitRemoval(a, awaitEntity(a, "tnt"));
+        a.await(ClientboundBlockUpdatePacket.class, p -> p.getPos().equals(floor.east()) && p.getBlockState().isAir());
+        b.send(new ServerboundSetCreativeModeSlotPacket(36, new ItemStack(Items.BOW)));
+        b.send(new ServerboundUseItemPacket(InteractionHand.MAIN_HAND, 25, 90, 0));
+        try { Thread.sleep(1100); } catch (InterruptedException e) { throw new IOException(e); }
+        b.send(new ServerboundPlayerActionPacket(
+            ServerboundPlayerActionPacket.Action.RELEASE_USE_ITEM, BlockPos.ZERO, Direction.DOWN, 0));
+        var arrow = awaitEntity(a, "arrow");
+        check(arrow.getMovement().x < -2.5 && Math.abs(arrow.getMovement().z) < 0.1, "arrow " + arrow.getMovement());
+        check(Math.abs(arrow.getYRot() + 90) < 2, "arrow rotation " + arrow.getYRot());
+        a.await(ClientboundEntityPositionSyncPacket.class, p -> p.id() == arrow.getId());
+        a.await(ClientboundSetEntityMotionPacket.class, p -> p.id() == arrow.getId());
+
+        // Last, since it washes redstone away.
+        place(b, Items.WATER_BUCKET, floor.south(6), 24);
+        a.await(ClientboundBlockUpdatePacket.class, p -> p.getBlockState().getFluidState().getAmount() == 6);
+        pass("redstone, falling sand, water, an arrow and TNT");
+    }
+
+    /** With the default seed, it rains in shard 3 when the server starts. */
+    static void checkRain(Client b) throws IOException {
+        b.await(ClientboundGameEventPacket.class, p -> p.getEvent() == ClientboundGameEventPacket.START_RAINING);
+        b.await(ClientboundGameEventPacket.class,
+            p -> p.getEvent() == ClientboundGameEventPacket.RAIN_LEVEL_CHANGE && p.getParam() > 0.5);
+        pass("rain");
     }
 
     /** Walks into another shard and far enough to swap every chunk in view, answering keep-alives. */

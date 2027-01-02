@@ -45,13 +45,21 @@ pub fn chunk(pos: ChunkPos, cfg: &ValidatedConfig) -> Chunk {
 /// Only the lines along shard borders differ, so there is one kind for every set of sides with a
 /// border, and one outside the world.
 #[derive(Default)]
-pub struct Untouched([OnceLock<Arc<[Section]>>; 1 + (1 << SIDES.len())]);
+pub struct Untouched([OnceLock<Chunk>; 1 + (1 << SIDES.len())]);
 
 impl Untouched {
     /// The same blocks as those of [`chunk`].
     pub fn sections(&self, pos: ChunkPos, cfg: &ValidatedConfig) -> Arc<[Section]> {
-        let kind = &self.0[kind(pos, cfg.layout())];
-        Arc::clone(kind.get_or_init(|| chunk(pos, cfg).shared_sections()))
+        self.of_kind(pos, cfg).shared_sections()
+    }
+
+    /// The same as [`chunk`], but sharing its blocks.
+    pub fn chunk(&self, pos: ChunkPos, cfg: &ValidatedConfig) -> Chunk {
+        self.of_kind(pos, cfg).copy_blocks_to(pos)
+    }
+
+    fn of_kind(&self, pos: ChunkPos, cfg: &ValidatedConfig) -> &Chunk {
+        self.0[kind(pos, cfg.layout())].get_or_init(|| chunk(pos, cfg))
     }
 }
 

@@ -15,7 +15,9 @@ workspace = true
 [dependencies]
 sw-core.workspace = true
 sw-islands.workspace = true
+sw-rules.workspace = true
 sw-verified.workspace = true
+sw-weather.workspace = true
 sw-world.workspace = true
 rayon.workspace = true
 thiserror.workspace = true

@@ -213,6 +213,7 @@ fn run_up(cli: &Cli, run_id: Option<String>, supervise: bool) -> Result<ExitCode
         ports: PortPlan::load(&cli.root.join(&cli.ports)).map_err(|e| e.to_string())?,
         validated: load_config(cli)?,
         common_args: common_args(cli),
+        env: vec![(OVERRIDES_VAR.to_string(), overrides_json(cli)?)],
         interrupted,
     })
     .map_err(|e| e.to_string())?;
@@ -237,7 +238,22 @@ fn run_role(cli: &Cli, me: ActorId) -> Result<ExitCode, String> {
     Ok(ExitCode::SUCCESS)
 }
 
-/// The flags that make another `sw` process load the same configuration as this one.
+/// Passes the overrides of `sw up` to the processes it starts. Unlike arguments, the environment is
+/// not shown to other users of the computer.
+const OVERRIDES_VAR: &str = "SW_OVERRIDES";
+
+fn overrides_json(cli: &Cli) -> Result<String, String> {
+    serde_json::to_string(&build_overrides(cli)).map_err(|e| e.to_string())
+}
+
+fn inherited_overrides(json: Option<String>) -> Result<Vec<String>, String> {
+    json.map_or(Ok(Vec::new()), |json| {
+        serde_json::from_str(&json).map_err(|e| format!("{OVERRIDES_VAR}: {e}"))
+    })
+}
+
+/// The flags that, with [`OVERRIDES_VAR`], make another `sw` process load the same configuration as
+/// this one.
 fn common_args(cli: &Cli) -> Vec<String> {
     let mut args = vec![
         "--root".to_string(),
@@ -250,9 +266,6 @@ fn common_args(cli: &Cli) -> Vec<String> {
         if let Some(value) = value {
             args.extend([flag.to_string(), value.clone()]);
         }
-    }
-    for value in build_overrides(cli) {
-        args.extend(["--set".to_string(), value]);
     }
     args
 }
@@ -317,7 +330,8 @@ fn read_hash_dump(path: &PathBuf) -> Result<HashDump, String> {
 }
 
 fn load_config(cli: &Cli) -> Result<ValidatedConfig, String> {
-    let overrides = build_overrides(cli);
+    let mut overrides = inherited_overrides(std::env::var(OVERRIDES_VAR).ok())?;
+    overrides.extend(build_overrides(cli));
     let sources = ConfigSources::from_root(
         &cli.root,
         cli.profile.as_deref(),
@@ -379,6 +393,17 @@ mod tests {
     use super::*;
     use std::fs;
     use tempfile::TempDir;
+
+    #[test]
+    fn overrides_reach_other_processes_but_not_their_arguments() {
+        let secret = "store.postgres_url=\"postgres://a:hunter2@b/c\"";
+        let cli = Cli::try_parse_from(["sw", "--gateways", "4", "--set", secret]).unwrap();
+        assert!(!common_args(&cli).concat().contains("hunter2"));
+        let inherited = inherited_overrides(Some(overrides_json(&cli).unwrap()));
+        assert_eq!(inherited, Ok(build_overrides(&cli)));
+        assert_eq!(inherited_overrides(None), Ok(Vec::new()));
+        assert!(inherited_overrides(Some("x".to_string())).is_err());
+    }
 
     #[test]
     fn flag_override_translation_order() {

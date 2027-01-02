@@ -3046,13 +3046,26 @@ dependencies = [
 ]
 
 [[package]]
+name = "sw-rules"
+version = "0.1.0"
+dependencies = [
+ "rand_chacha",
+ "rand_core 0.9.5",
+ "serde",
+ "sw-core",
+ "sw-world",
+]
+
+[[package]]
 name = "sw-shard"
 version = "0.1.0"
 dependencies = [
  "rayon",
  "sw-core",
  "sw-islands",
+ "sw-rules",
  "sw-verified",
+ "sw-weather",
  "sw-world",
  "thiserror",
  "uuid",
@@ -3063,6 +3076,15 @@ name = "sw-verified"
 version = "0.1.0"
 dependencies = [
  "vstd",
+]
+
+[[package]]
+name = "sw-weather"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "sw-core",
+ "toml",
 ]
 
 [[package]]

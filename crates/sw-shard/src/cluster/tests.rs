@@ -1,5 +1,6 @@
 mod borders;
 mod edits;
+mod gameplay;
 mod saving;
 mod scripted;
 
@@ -53,6 +54,7 @@ fn profile(id: PlayerId) -> Profile {
 /// Compares everything that lasts from one tick to the next.
 fn assert_same_state(a: &Cluster, b: &Cluster) {
     assert_eq!(a.in_transit, b.in_transit);
+    assert_eq!(a.mail, b.mail);
     assert_eq!(a.homes, b.homes);
     assert_eq!(a.spawn, b.spawn);
     for (a, b) in a.shards.iter().zip(&b.shards) {

@@ -120,3 +120,13 @@ history up to commit `9ece4cb`.
 - The halo must be at least as wide as the hysteresis - if it were narrower, everyone past the hysteresis would be past the halo too, and the cooldown would never hold. It no longer has to cover explosions and signals, which are gone.
 - The island buffer is a constant of `sw-shard` instead of being derived from reach limits - block changes are the only thing that ticks.
 - `hash_chunk` is gone, and tests compare chunks directly - all clusters in a test get the same edits in the same order, so their palettes agree too.
+
+## Simulator restored
+
+- All its crates are back next to the server, which uses `sw-rules` and `sw-weather`. The process-per-shard tools (`bin/sw`, `sw-net`, `sw-proto`, `sw-store`, `sw-sim`) build and have tests, but the server does not need them. This reverses the removal above, except that one process still runs all shards of the server.
+- It rains from a humidity of 0.60 instead of 0.75, and thunders from an instability of 0.6 instead of 0.8 - with the specified values it rained 1.4% of the time and thundered 0.01%, and now it is 21% and 5%, measured over 200 days and the whole world with three seeds.
+- Arrows are stopped only by blocks, mobs, players and minecarts - they used to vanish when they hit an arrow that was stuck.
+- Overrides reach the processes of `sw up` through the environment, the effective configuration hides the database's address, and control requests from web pages are refused - arguments and run directories are easy to read for others.
+- Links between the processes of `sw` are not authenticated - they listen on loopback only. This has to change before they run on several machines.
+- Flowing fluids do not spread while they lie on the same fluid, as in Minecraft - a source 40 blocks up had turned into a million blocks of water.
+- An island has at most 8 explosions per tick, and primed TNT is pushed without tracing rays to it - a cube of 4096 TNT had stopped the world for up to 1.5 s per tick, and now the worst tick takes 34 ms.

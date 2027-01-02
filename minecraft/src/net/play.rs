@@ -1,5 +1,6 @@
 //! A player in the world: one task that carries client packets to the world and updates back.
 
+mod entities;
 mod entry;
 
 use std::io::Cursor;
@@ -22,6 +23,7 @@ use azalea_protocol::packets::game::c_entity_position_sync::{
     ClientboundEntityPositionSync, PositionPath,
 };
 use azalea_protocol::packets::game::c_forget_level_chunk::ClientboundForgetLevelChunk;
+use azalea_protocol::packets::game::c_game_event::{ClientboundGameEvent, EventType};
 use azalea_protocol::packets::game::c_player_info_remove::ClientboundPlayerInfoRemove;
 use azalea_protocol::packets::game::c_player_position::ClientboundPlayerPosition;
 use azalea_protocol::packets::game::c_pong_response::ClientboundPongResponse;
@@ -40,14 +42,15 @@ use tokio::sync::mpsc;
 use tokio::time::{Instant, MissedTickBehavior, interval, interval_at};
 use tracing::{debug, info};
 
+use self::entities::KnownEntities;
 use super::chunk_cache::ChunkCache;
 use super::chunk_stream::ChunkStream;
 use super::connection::{Connection, ConnectionError, decode, message};
 use super::login::LoggedIn;
 use super::registries;
-use crate::blocks::{placed_by, to_minecraft};
+use crate::blocks::{Held, held, to_minecraft};
 use crate::config::ServerConfig;
-use crate::world::{Action, PlayerEvent, PlayerId, Pose, Profile, WorldHandle};
+use crate::world::{Action, PlayerEvent, PlayerId, Pose, Profile, Weather, WorldHandle};
 use crate::world::{WorldStopped, WorldUpdate};
 
 /// How much longer than the write timeout a client may lag behind the world, so that a client that has
@@ -57,6 +60,8 @@ const SPARE_BACKLOG: Duration = Duration::from_secs(1);
 const SET_CREATIVE_SLOT: u8 = 57;
 const MIN_VIEW_DISTANCE: u8 = 2;
 const MAX_STEP_CHUNKS: i32 = 1;
+/// Minecraft ignores shorter draws too.
+const MIN_BOW_POWER: f64 = 0.1;
 const HOTBAR_SIZE: usize = 9;
 /// Where the hotbar starts in the inventory's slot numbers.
 const FIRST_HOTBAR_SLOT: u16 = 36;
@@ -79,9 +84,16 @@ struct Session<'a> {
     last_teleport: u32,
     unanswered_keep_alive: Option<u64>,
     last_keep_alive: u64,
-    /// What each hotbar slot places.
-    hotbar: [Option<BlockState>; HOTBAR_SIZE],
+    hotbar: [Option<Held>; HOTBAR_SIZE],
     selected: usize,
+    /// When the player began to draw a bow.
+    drawing_since: Option<Instant>,
+    is_raining: bool,
+    entities: KnownEntities,
+    /// Requests that the world has not answered yet.
+    unanswered_requests: usize,
+    /// Waits for the world's answers. For the client, it would confirm all earlier requests too.
+    waiting_ack: Option<u32>,
 }
 
 /// Runs until the player leaves. Always takes the player out of the world again.
@@ -157,6 +169,11 @@ async fn play(
         last_keep_alive: 0,
         hotbar: [None; HOTBAR_SIZE],
         selected: 0,
+        drawing_since: None,
+        is_raining: false,
+        entities: KnownEntities::default(),
+        unanswered_requests: 0,
+        waiting_ack: None,
     };
     let capacity = config.max_connections;
     entry::send(&mut session, profile, bounds, view_distance, capacity)?;
@@ -189,7 +206,7 @@ impl Session<'_> {
     async fn handle_frame(&mut self, frame: &[u8]) -> Result<(), ConnectionError> {
         if let Some(&SET_CREATIVE_SLOT) = frame.first() {
             match creative_slot(&frame[1..]) {
-                Ok((slot, places)) => self.fill_slot(slot, places),
+                Ok((slot, item)) => self.fill_slot(slot, item),
                 Err(error) => debug!(%error, "ignored a creative slot"),
             }
             return Ok(());
@@ -251,25 +268,48 @@ impl Session<'_> {
             ServerboundGamePacket::SetCarriedItem(packet) => {
                 if usize::from(packet.slot) < HOTBAR_SIZE {
                     self.selected = packet.slot.into();
+                    self.drawing_since = None;
                 }
                 Ok(())
             }
             ServerboundGamePacket::PlayerAction(packet) => {
+                if packet.action == McAction::ReleaseUseItem {
+                    return self.release_bow().await;
+                }
                 let breaks = packet.action == McAction::StartDestroyBlock;
-                let change = breaks.then(|| (from_mc(packet.pos), BlockState::AIR));
+                let change = breaks.then(|| Action::SetBlock {
+                    pos: from_mc(packet.pos),
+                    state: BlockState::AIR,
+                    sequence: packet.seq,
+                });
                 self.change_block(change, packet.seq).await
             }
             ServerboundGamePacket::UseItemOn(packet) => {
                 let hit = packet.block_hit;
-                let target = neighbor(from_mc(hit.block_pos), hit.direction);
-                let item = match packet.hand {
-                    InteractionHand::MainHand => self.hotbar[self.selected],
-                    InteractionHand::OffHand => None,
+                let clicked = from_mc(hit.block_pos);
+                let beside = neighbor(clicked, hit.direction);
+                let sequence = packet.seq;
+                let change = match self.in_hand(packet.hand) {
+                    Some(Held::Block(state)) => Some(Action::SetBlock {
+                        pos: beside,
+                        state,
+                        sequence,
+                    }),
+                    Some(Held::Lighter) => Some(Action::Ignite {
+                        pos: clicked,
+                        beside,
+                        sequence,
+                    }),
+                    Some(Held::Bow) | None => None,
                 };
-                let change = item.map(|state| (target, state));
-                self.change_block(change, packet.seq).await
+                self.change_block(change, sequence).await
             }
-            ServerboundGamePacket::UseItem(packet) => self.change_block(None, packet.seq).await,
+            ServerboundGamePacket::UseItem(packet) => {
+                if self.in_hand(packet.hand) == Some(Held::Bow) {
+                    self.drawing_since = Some(Instant::now());
+                }
+                self.change_block(None, packet.seq).await
+            }
             // The loading screen has just closed, and covered the text if it was shown before.
             ServerboundGamePacket::PlayerLoaded(_) => self.show_shard(),
             // Chat, inventory, animations and so on. This world has no use for them yet.
@@ -277,11 +317,30 @@ impl Session<'_> {
         }
     }
 
-    fn fill_slot(&mut self, slot: u16, places: Option<BlockState>) {
+    fn fill_slot(&mut self, slot: u16, item: Option<Held>) {
         let slot = usize::from(slot.wrapping_sub(FIRST_HOTBAR_SLOT));
         if let Some(slot) = self.hotbar.get_mut(slot) {
-            *slot = places;
+            *slot = item;
         }
+    }
+
+    /// The server does not know what is in the other hand.
+    fn in_hand(&self, hand: InteractionHand) -> Option<Held> {
+        match hand {
+            InteractionHand::MainHand => self.hotbar[self.selected],
+            InteractionHand::OffHand => None,
+        }
+    }
+
+    async fn release_bow(&mut self) -> Result<(), ConnectionError> {
+        let Some(since) = self.drawing_since.take() else {
+            return Ok(());
+        };
+        let power = bow_power(since.elapsed());
+        if power >= MIN_BOW_POWER {
+            self.act(Action::Shoot { power }).await?;
+        }
+        Ok(())
     }
 
     async fn moved(
@@ -356,20 +415,25 @@ impl Session<'_> {
     /// time its request is acknowledged.
     async fn change_block(
         &mut self,
-        change: Option<(BlockPos, BlockState)>,
+        change: Option<Action>,
         sequence: u32,
     ) -> Result<(), ConnectionError> {
-        let Some((pos, state)) = change else {
-            return self
-                .connection
-                .queue(ClientboundBlockChangedAck { seq: sequence });
-        };
-        let action = Action::SetBlock {
-            pos,
-            state,
-            sequence,
-        };
-        Ok(self.act(action).await?)
+        match change {
+            Some(action) => {
+                self.unanswered_requests += 1;
+                Ok(self.act(action).await?)
+            }
+            None if self.unanswered_requests > 0 => {
+                self.waiting_ack = Some(sequence);
+                Ok(())
+            }
+            None => self.acknowledge(sequence),
+        }
+    }
+
+    fn acknowledge(&mut self, sequence: u32) -> Result<(), ConnectionError> {
+        self.connection
+            .queue(ClientboundBlockChangedAck { seq: sequence })
     }
 
     /// Takes what happened in one tick. Its chunks make up one batch.
@@ -426,9 +490,28 @@ impl Session<'_> {
                     block_state: to_minecraft(state),
                 })
             }
-            WorldUpdate::BlockRequestDone { sequence } => self
-                .connection
-                .queue(ClientboundBlockChangedAck { seq: sequence }),
+            WorldUpdate::BlockRequestDone { sequence } => {
+                self.unanswered_requests = self.unanswered_requests.saturating_sub(1);
+                self.acknowledge(sequence)?;
+                if self.unanswered_requests > 0 {
+                    return Ok(());
+                }
+                match self.waiting_ack.take() {
+                    Some(sequence) => self.acknowledge(sequence),
+                    None => Ok(()),
+                }
+            }
+            WorldUpdate::Weather(weather) => self.show_weather(weather),
+            WorldUpdate::EntityAppeared(entity) => self.entities.appeared(&entity, self.connection),
+            WorldUpdate::EntityMoved {
+                id,
+                pos,
+                vel,
+                on_ground,
+            } => self
+                .entities
+                .moved(id, pos, vel, on_ground, self.connection),
+            WorldUpdate::EntityVanished(id) => self.entities.vanished(id, self.connection),
             WorldUpdate::PlayerAppeared { id, profile, pose } => {
                 self.show(id, Profile::clone(&profile), &pose)
             }
@@ -451,6 +534,23 @@ impl Session<'_> {
                 })
             }
         }
+    }
+
+    fn show_weather(&mut self, weather: Weather) -> Result<(), ConnectionError> {
+        let mut tell = |event, param| self.connection.queue(ClientboundGameEvent { event, param });
+        let is_raining = weather.rain > 0.0;
+        if is_raining != self.is_raining {
+            let event = if is_raining {
+                EventType::StartRaining
+            } else {
+                EventType::StopRaining
+            };
+            tell(event, 0.0)?;
+            self.is_raining = is_raining;
+        }
+        // Starting and stopping also set the level, so it has to come after them.
+        tell(EventType::RainLevelChange, weather.rain)?;
+        tell(EventType::ThunderLevelChange, weather.thunder)
     }
 
     /// The text stays on the client's screen for three seconds.
@@ -514,17 +614,23 @@ impl Session<'_> {
     }
 }
 
-/// Reads the slot and the block its new item places, and leaves the rest of the item.
+/// How far a bow is drawn after `time`, from 0 to 1. The same curve as in Minecraft.
+fn bow_power(time: Duration) -> f64 {
+    let seconds = time.as_secs_f64();
+    ((seconds * seconds + 2.0 * seconds) / 3.0).min(1.0)
+}
+
+/// Reads the slot and what its new item can do, and leaves the rest of the item.
 ///
 /// Azalea 0.18.0 expects a length before the item's components that the game does not send.
-fn creative_slot(body: &[u8]) -> Result<(u16, Option<BlockState>), BufReadError> {
+fn creative_slot(body: &[u8]) -> Result<(u16, Option<Held>), BufReadError> {
     let (ctx, mut body) = (registries::context(), Cursor::new(body));
     let slot = u16::azalea_read(ctx, &mut body)?;
     let count = i32::azalea_read_var(ctx, &mut body)?;
     if count <= 0 {
         return Ok((slot, None));
     }
-    Ok((slot, placed_by(ItemKind::azalea_read(ctx, &mut body)?)))
+    Ok((slot, held(ItemKind::azalea_read(ctx, &mut body)?)))
 }
 
 fn clamp_view(requested: u8, max: u8) -> u8 {
@@ -563,7 +669,7 @@ mod tests {
     #[test]
     fn reads_creative_slots_written_by_the_game() {
         // Encoded by the official 26.4.1 classes, the last with a custom name.
-        for (bytes, places) in [
+        for (bytes, block) in [
             (
                 &[0x00, 0x24, 0x01, 0x01, 0x00, 0x00][..],
                 Some(BlockState::STONE),
@@ -580,9 +686,18 @@ mod tests {
                 Some(BlockState::STONE),
             ),
         ] {
-            assert_eq!(creative_slot(bytes).unwrap(), (36, places));
+            let item = block.map(Held::Block);
+            assert_eq!(creative_slot(bytes).unwrap(), (36, item));
         }
         assert!(creative_slot(&[0x00, 0x24, 0x01]).is_err());
+    }
+
+    #[test]
+    fn a_bow_is_fully_drawn_after_a_second() {
+        for (millis, expected) in [(0, 0.0), (500, 1.25 / 3.0), (1000, 1.0), (9000, 1.0)] {
+            let power = bow_power(Duration::from_millis(millis));
+            assert!((power - expected).abs() < 1e-9, "{millis} ms: {power}");
+        }
     }
 
     #[test]

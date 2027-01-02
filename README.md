@@ -7,12 +7,15 @@ are proved correct with [Verus](https://github.com/verus-lang/verus).
 You join with the normal Minecraft client, without mods.
 
 > **This is an experiment, not a replacement for a full Minecraft server.** You can walk, fly and build
-> in a flat creative world with others. There are no mobs, no survival gameplay, no redstone, no
-> generated terrain and no plugins.
+> in a flat creative world with others, and much of it reacts: redstone, water, TNT, arrows, weather.
+> There are no mobs, no survival gameplay, no generated terrain and no plugins.
 
 ## What works
 
 - Joining, moving, flying, and placing and breaking blocks, with other players in view
+- Redstone wires, flowing water and lava, falling sand and gravel, fire, TNT, and arrows from a bow, all
+  of which also work across the borders between shards
+- Rain and thunder that differ from place to place and move with the wind
 - Nine shards in one process, ticked in parallel, with handoffs between them
 - Saving what players build, every 30 seconds and when the server stops
 - Checks on what clients claim: speed, reach, how many blocks they change, and the size of packets
@@ -57,10 +60,13 @@ not depend on threads or on where the borders are.
 | --- | --- |
 | `minecraft/` | The server program: protocol, connections, saving |
 | `crates/sw-shard` | The shards: moves, block changes, what players see, handoffs |
+| `crates/sw-rules` | What blocks and entities do |
+| `crates/sw-weather` | The weather at any place and time, from noise |
 | `crates/sw-islands` | Ticks independent groups of chunks in parallel |
 | `crates/sw-world` | Blocks and chunks |
 | `crates/sw-core` | Positions, shard layouts, handoff rules, configuration |
 | `crates/sw-verified` | The parts that are proved correct |
+| `bin/sw`, `crates/sw-net`, `sw-proto`, `sw-store`, `sw-sim` | The original simulator, with a process for each shard. The Minecraft server does not use it. |
 
 ## What is proved
 
@@ -87,7 +93,7 @@ needs.
 - [docs/DECISIONS.md](docs/DECISIONS.md): why things are the way they are
 - [docs/ROADMAP.md](docs/ROADMAP.md): the goal, and what is left to do
 
-The project started as a simulator, whose code is in the history up to commit `9ece4cb`.
+The project started as a simulator. Its plan and progress are in [docs/projects](docs/projects/00-INDEX.md).
 
 ## License
 

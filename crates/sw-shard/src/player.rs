@@ -1,10 +1,11 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
-use sw_core::{BlockPos, ChunkPos, ChunkRect, ShardId, Tick};
-use sw_world::BlockState;
+use sw_core::{BlockPos, ChunkPos, ChunkRect, EntityId, ShardId, Tick};
+use sw_world::{BlockState, DVec3};
 use uuid::Uuid;
 
+use crate::gameplay::PublicEntity;
 use crate::movement::{MoveChecker, Pose};
 use crate::shard::ChunkSnapshot;
 
@@ -55,6 +56,24 @@ pub enum Action {
         state: BlockState,
         sequence: u32,
     },
+    /// Uses a lighter on a block: primes TNT, and otherwise sets fire to `beside`. Limited and
+    /// answered like `SetBlock`.
+    Ignite {
+        pos: BlockPos,
+        beside: BlockPos,
+        sequence: u32,
+    },
+    /// Shoots an arrow where the player looks. `power` is above 0 and at most 1.
+    Shoot {
+        power: f64,
+    },
+}
+
+/// Both from 0 to 1.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Weather {
+    pub rain: f32,
+    pub thunder: f32,
 }
 
 /// What a player's client has to be told.
@@ -84,6 +103,16 @@ pub enum Update {
     BlockRequestDone {
         sequence: u32,
     },
+    /// The weather where the player is. Clear until the first of these.
+    Weather(Weather),
+    EntityAppeared(PublicEntity),
+    EntityMoved {
+        id: EntityId,
+        pos: DVec3,
+        vel: DVec3,
+        on_ground: bool,
+    },
+    EntityVanished(EntityId),
     PlayerAppeared {
         id: PlayerId,
         profile: Arc<Profile>,
@@ -109,6 +138,12 @@ pub(crate) struct Player {
     pub corrections: u32,
     pub watched: BTreeSet<ChunkPos>,
     pub visible: BTreeMap<PlayerId, Seen>,
+    /// What the client was last told about the entities it knows.
+    pub entities: BTreeMap<EntityId, SeenEntity>,
+    /// What the client was last told.
+    pub weather: Weather,
+    /// The first tick in which the player can shoot again.
+    pub next_shot: Tick,
     pub last_transfer: Option<Tick>,
     /// The shard named in the last [`Update::Shard`], or `None` before [`Update::Joined`].
     pub announced: Option<ShardId>,
@@ -120,6 +155,12 @@ pub(crate) struct Player {
 pub(crate) struct Seen {
     pub uuid: Uuid,
     pub pose: Pose,
+}
+
+#[derive(Debug, PartialEq)]
+pub(crate) struct SeenEntity {
+    pub pos: DVec3,
+    pub vel: DVec3,
 }
 
 /// What happened to a player this tick and is dealt with at its end.

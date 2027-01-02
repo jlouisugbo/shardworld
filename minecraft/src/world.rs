@@ -24,7 +24,9 @@ use tracing::{debug, error, info, warn};
 
 use crate::saves::{self, ChunkStore};
 
-pub use sw_shard::{Action, ChunkSnapshot, PlayerId, Pose, Profile, Update as WorldUpdate};
+pub use sw_shard::{
+    Action, ChunkSnapshot, PlayerId, Pose, Profile, PublicEntity, Update as WorldUpdate, Weather,
+};
 
 #[derive(Debug)]
 pub enum PlayerEvent {
@@ -168,7 +170,10 @@ impl World {
     ) -> Result<(), ShardFailed> {
         let result = self.tick_until_stopped(inbox, stopped, saves, save_interval);
         let (unsaved, result) = match result {
-            Ok(mut cluster) => (cluster.take_unsaved(usize::MAX), Ok(())),
+            Ok(mut cluster) => {
+                cluster.settle_entities();
+                (cluster.take_unsaved(usize::MAX), Ok(()))
+            }
             // Its chunks may be half-ticked. Sending nothing still repeats a save that failed.
             Err(error) => (Vec::new(), Err(error)),
         };

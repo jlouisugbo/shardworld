@@ -82,6 +82,7 @@ impl fmt::Display for Member {
 pub(super) struct Spawner {
     pub exe: PathBuf,
     pub common_args: Vec<String>,
+    pub env: Vec<(String, String)>,
     pub run_dir: RunDir,
     pub in_netns: bool,
     pub plan: PortPlan,
@@ -108,6 +109,7 @@ impl Spawner {
         }
         command
             .args(&self.common_args)
+            .envs(self.env.iter().map(|(key, value)| (key, value)))
             .arg("--run-dir")
             .arg(self.run_dir.path());
 

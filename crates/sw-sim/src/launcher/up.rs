@@ -24,6 +24,8 @@ pub struct UpOpts {
     pub validated: ValidatedConfig,
     /// Config flags every process gets, so that all of them load the same configuration.
     pub common_args: Vec<String>,
+    /// Environment variables for every process, for what other users must not see.
+    pub env: Vec<(String, String)>,
     /// Set by Ctrl-C.
     pub interrupted: Arc<AtomicBool>,
 }
@@ -110,6 +112,7 @@ fn start(
     let spawner = Spawner {
         exe: opts.exe.clone(),
         common_args: opts.common_args.clone(),
+        env: opts.env.clone(),
         run_dir: run_dir.clone(),
         in_netns: impair == ImpairKind::Netem,
         plan: opts.ports.clone(),
