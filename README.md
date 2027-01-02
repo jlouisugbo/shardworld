@@ -89,4 +89,12 @@ needs.
 
 The project started as a simulator, whose code is in the history up to commit `9ece4cb`.
 
+## License
+
+The code in this repository is available under the [MIT license](LICENSE-MIT) or the
+[Apache License 2.0](LICENSE-APACHE), whichever you prefer.
+
+The server in `minecraft/` also links `socks5-impl` (through `azalea-protocol`), which is licensed under
+GPL-3.0-or-later. Keep that in mind if you distribute the built program.
+
 Not affiliated with Mojang or Microsoft. Minecraft is a trademark of Microsoft.
